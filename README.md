@@ -2,6 +2,12 @@
 
 An Android card game about stacking cards and lying about it. Play solo against bots, or with up to 8 phones on the same Wi-Fi or hotspot. No server.
 
+| Build a stack, claim what you like | Contest it, or let it go | Caught bluffing |
+| :-: | :-: | :-: |
+| <img src="docs/screenshots/stack.webp" width="240" alt="Three orange cards picked, with the claims 3 × orange (true) and 3 × Shield (bluff)"> | <img src="docs/screenshots/contest.webp" width="240" alt="Kuma claims 3 × 7, with buttons to contest or let it go"> | <img src="docs/screenshots/caught.webp" width="240" alt="The hidden cards were 2, 8 and 7, stamped as a bluff"> |
+| **Home** | **Rules to change** | **Winning** |
+| <img src="docs/screenshots/home.webp" width="240" alt="Home screen"> | <img src="docs/screenshots/rules.webp" width="240" alt="Deck settings with six colors and extra action cards"> | <img src="docs/screenshots/win.webp" width="240" alt="You win, with the final ranking"> |
+
 ## Layout
 
 - `core/`: pure Kotlin. `Rules` (what is legal, what it costs), `GameEngine` (state machine), `Bot`, `GameHost` (clock and bots), `Session` (host and client over TCP), `Config` (every rule knob, with JSON).

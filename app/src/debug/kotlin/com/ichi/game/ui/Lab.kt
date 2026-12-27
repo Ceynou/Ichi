@@ -67,7 +67,7 @@ object Scenes {
     "stack" to scene { step(2_500, What.Played(0, myHand[2], 3, true)) { lose(1, 2, 3).copy(phase = Phase.Contest(0, myHand[2], 3, PlayType.SAME_DIGIT, "3 × 7", listOf(1, 2, 3))).say("You stack 3 cards: 3 × 7") }
       step(2_500, What.Settled(0, myHand[2], 3), What.Skipped(1)) { pile(myHand[2]).turn(2) } },
     "caught" to scene(start.copy(phase = Phase.Turn(1))) { kumaStacks(bluff)
-      step(5_000, What.Revealed(0, 1, true, bluff), What.TookBack(1, 3, 0), What.Drew(1, 2, true), What.TookTurn(0)) { give(1, 5).turn(0).say("You catch Kuma bluffing", LogKind.CONTEST).copy(reveal = Reveal(1, "Caught bluffing", "You caught Kuma's 3 × 7. Kuma draws 2", bluff, false)) } },
+      step(5_000, What.Revealed(0, 1, true, bluff), What.TookBack(1, 3, 0), What.Drew(1, 3, true), What.TookTurn(0)) { give(1, 6).turn(0).say("You catch Kuma bluffing", LogKind.CONTEST).copy(reveal = Reveal(1, "Caught bluffing", "You caught Kuma's 3 × 7. Kuma draws 3", bluff, false)) } },
     "honest" to scene(start.copy(phase = Phase.Turn(1))) { kumaStacks(real)
       step(5_000, What.Revealed(0, 1, false, real), What.Drew(0, 2, true), What.Settled(1, real.last(), 3), What.Skipped(2)) { give(0, 2).pile(real.last()).turn(3).say("You contest, but it was real", LogKind.CONTEST).copy(reveal = Reveal(1, "It was real", "You contested Kuma's 3 × 7 and draw 2", real, true)) } },
     "ichi" to scene(start.copy(hand = listOf(myHand[1], myHand[4]))) {
@@ -87,7 +87,7 @@ object Scenes {
     "shuffle" to scene(start.copy(phase = Phase.Turn(2), deckCount = 0)) { step(2_500, What.Reshuffled, What.Drew(2, 1, false)) { copy(deckCount = 40).give(2, 1).copy(phase = Phase.Turn(2, true)) } },
     "busted" to scene { step(1_500, What.Played(0, myHand[2], 3, true)) { lose(1, 3, 5).copy(phase = Phase.Contest(0, myHand[2], 3, PlayType.SAME_DIGIT, "3 × 7", listOf(1, 2, 3))).say("You stack 3 cards: 3 × 7") }
       val lie = listOf(myHand[0], myHand[4], myHand[2])
-      step(5_000, What.Revealed(2, 0, true, lie), What.TookBack(0, 3, 0), What.Drew(0, 2, true), What.TookTurn(2)) { copy(hand = hand + lie).give(0, 2).turn(2).say("Neko catches you bluffing", LogKind.CONTEST).copy(reveal = Reveal(1, "Caught bluffing", "Neko caught your 3 × 7. You draw 2", lie, false)) } },
+      step(5_000, What.Revealed(2, 0, true, lie), What.TookBack(0, 3, 0), What.Drew(0, 3, true), What.TookTurn(2)) { copy(hand = hand + lie).give(0, 3).turn(2).say("Neko catches you bluffing", LogKind.CONTEST).copy(reveal = Reveal(1, "Caught bluffing", "Neko caught your 3 × 7. You draw 3", lie, false)) } },
     "queue" to scene(start.copy(phase = Phase.Turn(1))) { kumaStacks(real)
       step(5_000, What.Revealed(2, 1, false, real), What.Drew(2, 2, true), What.Settled(1, real.last(), 3), What.FieldTriggered("red_inferno"), What.Drew(0, 1, true), What.Skipped(2)) { give(2, 2).give(0, 1).pile(real.last()).turn(3).copy(reveal = Reveal(1, "It was real", "Neko contested Kuma's 3 × 7 and draws 2", real, true)) }
       step(2_500, What.Played(3, c(45, RED, Rank.N1), 1, false), What.FieldTriggered("red_inferno"), What.Drew(0, 1, true)) { give(3, -1).pile(c(45, RED, Rank.N1)).give(0, 1).turn(0) } },
