@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Plays any moment of a game on demand: adb shell am start -S -n com.ichi.game/.ui.LabActivity -e scene caught -->
+        <activity android:name=".ui.LabActivity" android:exported="true" android:screenOrientation="portrait" />
+        <!-- The same for the pages around the game: -e scene join, lobby, guest or ready. -->
+        <activity android:name=".ui.ScreenLabActivity" android:exported="true" android:screenOrientation="portrait" />
+    </application>
+</manifest>
