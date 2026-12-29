@@ -4,6 +4,12 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
+/** Major.minor.patch, from gradle.properties. */
+val version = providers.gradleProperty("ichi.version").get()
+
+/** The release key, which only the release workflow and its owner have. Everyone else signs with their own debug key. */
+val releaseKey = providers.environmentVariable("ICHI_KEYSTORE").orNull
+
 android {
   namespace = "com.ichi.game"
   compileSdk = 37
@@ -11,8 +17,18 @@ android {
     applicationId = "com.ichi.game"
     minSdk = 26
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    // 1.2.3 is 10203, so a newer version always replaces an older one.
+    versionCode = version.split(".").map(String::toInt).let { (major, minor, patch) -> major * 10_000 + minor * 100 + patch }
+    versionName = version
+  }
+
+  signingConfigs {
+    if (releaseKey != null) create("release") {
+      storeFile = file(releaseKey)
+      storePassword = providers.environmentVariable("ICHI_KEYSTORE_PASSWORD").get()
+      keyAlias = "ichi"
+      keyPassword = storePassword
+    }
   }
 
   buildTypes {
@@ -20,8 +36,7 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-      // The same key as debug builds, so that one can replace the other without losing anything. A store would need its own.
-      signingConfig = signingConfigs.getByName("debug")
+      signingConfig = signingConfigs.getByName(if (releaseKey != null) "release" else "debug")
     }
     // As fast as a release, with the demo scenes of a debug build. For measuring.
     create("perf") {

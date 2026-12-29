@@ -1,4 +1,6 @@
-  # Ichi
+# Ichi
+
+[![Build](https://github.com/Ceynou/Ichi/actions/workflows/build.yml/badge.svg)](https://github.com/Ceynou/Ichi/actions/workflows/build.yml)
 
 An Android card game about stacking cards and lying about it. Play solo against bots, or with up to 8 phones over Wi-Fi, a hotspot or Bluetooth. No server.
 
@@ -9,6 +11,13 @@ An Android card game about stacking cards and lying about it. Play solo against 
 | <img src="docs/screenshots/field.webp" width="240" alt="Shadow Realm: a dark violet table with eyes in the mist"> | <img src="docs/screenshots/watch.webp" width="240" alt="You came in 1st and look at Neko's hand while the others play on"> | <img src="docs/screenshots/replay.webp" width="240" alt="A replay at turn 3 of 33, with a slider and play controls"> |
 | **Rule sets of your own** | **Bots check the balance** | **Winning** |
 | <img src="docs/screenshots/rules.webp" width="240" alt="Rule sets, tuning dials and folded settings"> | <img src="docs/screenshots/balance.webp" width="240" alt="How often each type of player wins with the current rules"> | <img src="docs/screenshots/win.webp" width="240" alt="You win, with the final ranking"> |
+
+## Install
+
+1. On your phone (Android 8 or newer), download `ichi-….apk` from the [latest release](https://github.com/Ceynou/Ichi/releases/latest).
+2. Open it. Android asks once whether your browser may install apps.
+
+Newer versions install over older ones and keep your rules and replays. Everyone at a table needs the same version.
 
 ## Layout
 
@@ -61,7 +70,18 @@ Debug builds can loop any moment of a game, or what happens around a table: `adb
 ./gradlew :app:assembleRelease          # optimized: smoother, and much easier on the battery
 ```
 
+Without a release key, all of these are signed with your own debug key, so they can't replace an installed release.
+
 If Gradle complains about "class file major version 71", your default Java is too new: set `JAVA_HOME` to JDK 25 or 21.
+
+## Releases
+
+`.github/workflows/build.yml` tests and builds every push and pull request, and keeps a test build with the run for 14 days. To publish an installer:
+
+1. Set `ichi.version` in `gradle.properties`, for example to `1.2.0`, and push it.
+2. `git tag v1.2.0 && git push origin v1.2.0`
+
+If the tests pass, the release appears with the signed APK and its checksum. The workflow stops if the tag and the version differ. It needs two repository secrets: `ICHI_KEYSTORE_BASE64`, a keystore with the key `ichi`, and `ICHI_KEYSTORE_PASSWORD`. Keep a copy of that keystore: without it, no new version can replace an installed one.
 
 ## Smoothness and battery
 

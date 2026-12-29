@@ -1,0 +1,114 @@
+name: Build
+
+# Every push and pull request is tested and built. A tag such as v1.2.3 also publishes the installer as a release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  test:
+    name: Test ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: engine
+            tasks: ":core:test"
+          - part: app
+            tasks: ":app:testDebugUnitTest :app:lintDebug"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - run: ./gradlew ${{ matrix.tasks }} --continue
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: reports-${{ matrix.part }}
+          path: "*/build/reports"
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      # Without the release key, which is only used for tags. This one is just to try out.
+      - run: ./gradlew :app:assembleRelease
+      - run: |
+          version=$(sed -n 's/^ichi.version=//p' gradle.properties)
+          mv app/build/outputs/apk/release/app-release.apk "ichi-$version-test.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ichi-test-build
+          path: ichi-*-test.apk
+          retention-days: 14
+
+  release:
+    name: Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag must be the version of the app
+        run: |
+          version=$(sed -n 's/^ichi.version=//p' gradle.properties)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but gradle.properties says $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Build and sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ICHI_KEYSTORE_BASE64 }}
+          ICHI_KEYSTORE_PASSWORD: ${{ secrets.ICHI_KEYSTORE_PASSWORD }}
+          ICHI_KEYSTORE: ${{ runner.temp }}/ichi.jks
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$ICHI_KEYSTORE_PASSWORD" ]; then
+            echo "::error::The secrets ICHI_KEYSTORE_BASE64 and ICHI_KEYSTORE_PASSWORD are missing"
+            exit 1
+          fi
+          trap 'rm -f "$ICHI_KEYSTORE"' EXIT
+          printf %s "$KEYSTORE_BASE64" | base64 -d > "$ICHI_KEYSTORE"
+          # Nothing that has seen the key's password may end up in a cache.
+          ./gradlew :app:assembleRelease --no-daemon --no-build-cache --no-configuration-cache
+      - name: Check the signature
+        run: |
+          mv app/build/outputs/apk/release/app-release.apk "ichi-$VERSION.apk"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs "ichi-$VERSION.apk" | tee signer.txt
+          if grep -q "CN=Android Debug" signer.txt; then echo "::error::Signed with a debug key"; exit 1; fi
+          sha256sum "ichi-$VERSION.apk" > "ichi-$VERSION.apk.sha256"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "ichi-$VERSION.apk" "ichi-$VERSION.apk.sha256" --verify-tag --title "Ichi $VERSION" --generate-notes
