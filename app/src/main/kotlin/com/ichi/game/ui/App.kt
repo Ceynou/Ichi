@@ -1,5 +1,9 @@
 package com.ichi.game.ui
 
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import com.ichi.game.NearbyTable
@@ -427,7 +431,9 @@ fun JoinScreen(found: List<FoundTable>, onBack: () -> Unit, onJoin: (FoundTable)
       Column(Modifier.animateItem().padding(bottom = 16.dp), Arrangement.spacedBy(12.dp)) {
         Text("Not showing up? Check that both phones are on the same Wi-Fi, or type the address from the host's screen.", Modifier.padding(top = 4.dp))
         OutlinedTextField(text, { text = it; wrong = false }, Modifier.fillMaxWidth(), label = { Text("Address") }, placeholder = { Text("192.168.1.20:47474") },
-          singleLine = true, isError = wrong, supportingText = if (wrong) ({ Text("That isn't an address") }) else null)
+          singleLine = true, isError = wrong, supportingText = if (wrong) ({ Text("That isn't an address") }) else null,
+          // The keyboard covers the button, so its own key joins as well.
+          keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { if (text.isNotBlank()) wrong = !onAddress(text) }))
         BigButton("Join", { wrong = !onAddress(text) }, enabled = text.isNotBlank())
       }
     }

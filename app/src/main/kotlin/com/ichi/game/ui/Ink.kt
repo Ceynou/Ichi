@@ -1,10 +1,6 @@
 package com.ichi.game.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -181,7 +177,7 @@ object InkOpening : Change(560) {
 @Composable
 fun Calling(width: Dp, card: Dp, modifier: Modifier = Modifier) = Box(modifier.size(width, width * FLAT + 8.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
   val rings = remember { List(3) { InkRing(it) } }
-  val time by rememberInfiniteTransition(label = "calling").animateFloat(0f, 1f, infiniteRepeatable(tween(4_200, easing = LinearEasing)), label = "rings")
+  val time by rememberSlowTime(4_200)
   Canvas(Modifier.fillMaxSize()) {
     val reach = size.width * .49f
     rings.forEachIndexed { i, ring ->

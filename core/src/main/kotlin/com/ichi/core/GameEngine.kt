@@ -68,6 +68,9 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
   private var reveal: Reveal? = null
   val revealSeq get() = reveal?.seq ?: 0
   private var clock = now
+  /** Decks shuffled in so far. */
+  internal var decks = 1
+  private var nextId = this.config.deck.size
 
   init {
     require(seats.size in 2..MAX_PLAYERS) { "Ichi needs 2 to $MAX_PLAYERS players" }
@@ -86,7 +89,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     beginTurn()
   }
 
-  val table get() = Table(pile.last(), activeColor, pendingDraw, effects.map { it.effect.overrides }, config.deck.palette)
+  val table get() = Table(pile.last(), activeColor, pendingDraw, effects.map { it.effect.overrides }, config.deck.palette, decks)
 
   // ---- Input ----
 
@@ -163,22 +166,28 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     if (cards.size == 1) {
       val picked = if (wildTop) ", picks ${a.color!!.name.lowercase()}" else ""
       say("${p.name} plays ${claim.describe()}$picked", LogKind.PLAY)
-      note(What.Played(p.id, claim.top, 1, waits = false))
-      settle(null)
+      // If only wrong cards could be contested, that would give them away. Everyone knows that a wild always goes.
+      val open = if (rules.anythingGoes && !(wildTop && pendingDraw == 0)) contestors(p) else emptyList()
+      note(What.Played(p.id, claim.top, 1, waits = open.isNotEmpty()))
+      if (open.isEmpty()) settle(null) else await(p, claim, open)
       return null
     }
     say("${p.name} stacks ${cards.size} cards: ${claim.describe()}", LogKind.PLAY)
-    val t = table
-    val contestors = when {
-      !m.stackBluffing.enabled || t.contestsDisabled -> emptyList()
-      t.onlyNextContests -> listOf(nextAfter(p).id)
-      else -> inPlay.filter { it !== p }.map { it.id }
-    }
-    note(What.Played(p.id, claim.top, cards.size, waits = contestors.isNotEmpty()))
-    if (contestors.isEmpty()) settle(null)
-    else enter(Phase.Contest(p.id, claim.top, cards.size, claim.type, claim.describe(), contestors, claim.usePile, claim.rule), config.timers.contestWindowSeconds)
+    val open = contestors(p)
+    note(What.Played(p.id, claim.top, cards.size, waits = open.isNotEmpty()))
+    if (open.isEmpty()) settle(null) else await(p, claim, open)
     return null
   }
+
+  /** Who may contest what [p] plays. */
+  private fun contestors(p: Player): List<Int> = when {
+    !m.stackBluffing.enabled || table.contestsDisabled -> emptyList()
+    table.onlyNextContests -> listOf(nextAfter(p).id)
+    else -> inPlay.filter { it !== p }.map { it.id }
+  }
+
+  private fun await(p: Player, claim: Claim, open: List<Int>) =
+    enter(Phase.Contest(p.id, claim.top, claim.count, claim.type, claim.describe(), open, claim.usePile, claim.rule), config.timers.contestWindowSeconds)
 
   private fun drawForTurn(p: Player, ph: Phase.Turn): String? {
     if (ph.hasDrawn && pendingDraw == 0) return "You already drew"
@@ -188,6 +197,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
       if (config.baseRules.drawSkipsTurn || !staysAfterDrawing(p)) finish(TurnEnd()) else enter(Phase.Turn(p.id), turnSeconds())
     } else {
       val got = draw(p, config.baseRules.drawCount, "")
+      fire(Hook.ON_DRAW, p, null, null, false)
       if (!staysAfterDrawing(p)) {
         finish(TurnEnd())
         return null
@@ -281,8 +291,8 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     if (s.cards.any { it.rank == Rank.TOTEM }) s.owner.doomed = true
     if (rules.isGenuine(s.claim, s.cards, t)) {
       val n = rules.contestorPenalty(s.claim, pool, t)
-      show("It was real", "${by.name} contested ${s.owner.name}'s ${s.claim.describe()} and draws $n", s.cards, true)
-      say("${by.name} contests, but it was real", LogKind.CONTEST)
+      show(if (s.cards.size == 1) "It was allowed" else "It was real", "${by.name} contested ${s.owner.name}'s ${s.claim.describe()} and draws $n", s.cards, true)
+      say("${by.name} contests, but it was ${if (s.cards.size == 1) "allowed" else "real"}", LogKind.CONTEST)
       note(What.Revealed(by.id, s.owner.id, caught = false, s.cards))
       draw(by, n, "for a wrong contest")
       if (bothDraw(s.claim) && s.owner.hand.isNotEmpty()) draw(s.owner, rules.cheaterPenalty(s.claim, s.cards, 0, t), "for the ${if (s.claim.type == PlayType.SQUARE) Square.nameOf(s.cards.size).lowercase() else "jackpot"}")
@@ -290,7 +300,10 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
       settle(by)
     } else {
       val n = rules.cheaterPenalty(s.claim, s.cards, pool, t)
-      if (rules.matchesType(s.claim, s.cards, t)) {
+      if (rules.visibleLie(s.claim, t) != null) {
+        show("Not allowed", "${by.name} noticed that ${s.owner.name}'s ${s.claim.describe()} doesn't go on ${if (t.pendingDraw > 0) "a draw stack" else t.pileTop}. ${s.owner.name} draws $n", s.cards, false)
+        say("${by.name} contests: ${s.owner.name}'s ${s.claim.describe()} wasn't allowed", LogKind.CONTEST)
+      } else if (rules.matchesType(s.claim, s.cards, t)) {
         show("Doesn't match the pile", "${s.claim.describe()} is right, but ${s.owner.name} had nothing that matches ${t.matchText}. ${s.owner.name} draws $n", s.cards, false)
         say("${by.name} contests: ${s.owner.name}'s stack doesn't match the pile", LogKind.CONTEST)
       } else {
@@ -433,10 +446,9 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
   }
 
   private fun fire(hook: Hook, p: Player, s: PlayedStack?, end: TurnEnd?, survivedContest: Boolean) {
-    for (e in effects.map { it.effect }.filter { it.triggerHook == hook }) {
-      val spec = e.effect ?: continue
+    for ((e, x) in effects.flatMap { a -> a.effect.triggers.filter { it.hook == hook }.map { a.effect to it } }) {
       if (s != null) {
-        val c = e.condition
+        val c = x.condition
         val top = s.claim.top
         val met = (c.cardColor == null || c.cardColor == top.color) && (c.cardRank == null || c.cardRank == top.rank) &&
           (c.cardKind == CardKind.ANY || (c.cardKind == CardKind.ACTION) == top.rank.isAction) &&
@@ -444,7 +456,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
         if (!met) continue
       }
       note(What.FieldTriggered(e.id))
-      carryOut(spec, p, end, e.name)
+      carryOut(x.effect, p, end, e.name)
     }
   }
 
@@ -743,12 +755,22 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
   /** The next one still playing, [p] only if there is nobody else. */
   private fun nextAfter(p: Player) = (1..players.size).map { players[wrap(p.at + it * direction)] }.first { it.playing }
 
-  /** Draws up to [n] cards; when both piles run dry the player simply gets fewer. */
+  /** Draws [n] cards. When both piles run dry, another deck comes in or the player gets fewer. */
   private fun draw(p: Player, n: Int, why: String): List<Card> {
     val got = mutableListOf<Card>()
     while (got.size < n) {
       if (drawPile.isEmpty()) {
-        if (pile.size <= 1) break
+        if (pile.size <= 1) {
+          if (!config.baseRules.newDeckWhenEmpty || decks == MAX_DECKS) break
+          // There is only ever one Totem.
+          val more = Deck.build(rng, config.deck.copy(totem = false)).map { it.copy(id = it.id + nextId) }
+          nextId += more.size
+          decks++
+          drawPile.addAll(more)
+          say("No cards are left, so another deck is shuffled in", LogKind.INFO)
+          note(What.Reshuffled)
+          continue
+        }
         val top = pile.removeLast()
         drawPile.addAll(pile.shuffled(rng))
         pile.clear()
@@ -820,5 +842,9 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
   /** Whether any of [ids] can still win. */
   fun anyPlaying(ids: Collection<Int>) = players.any { it.playing && it.id in ids }
 
-  companion object { const val MAX_PLAYERS = 8 }
+  companion object {
+    const val MAX_PLAYERS = 8
+    /** Past this many decks, nobody needs more cards. */
+    const val MAX_DECKS = 4
+  }
 }

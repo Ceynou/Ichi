@@ -187,9 +187,7 @@ private fun HandCount(p: PlayerView, stage: Stage) {
   LaunchedEffect(shown) {
     if (shown != before) { hop.snapTo(if (shown > before) 1f else -1f); before = shown; hop.animateTo(0f, spring(.45f, 500f)) }
   }
-  val sway = if (shown == 1) rememberInfiniteTransition(label = "last card").animateFloat(0f, 0f, infiniteRepeatable(keyframes {
-    durationMillis = 1_800; 0f at 0; -13f at 120; 11f at 260; -8f at 400; 5f at 540; 0f at 700
-  }), label = "sway") else null
+  val sway = if (shown == 1) rememberNudge(1_800, keyframes { durationMillis = 700; 0f at 0; -13f at 120; 11f at 260; -8f at 400; 5f at 540; 0f at 700 }) else null
   Row(Modifier.clearAndSetSemantics { contentDescription = if (p.handCount == 1) "1 card" else "${p.handCount} cards"; p.revealed?.let { stateDescription = "$it" } },
     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
     Box(Modifier.spot(stage, Spot.TileCard(p.id)).graphicsLayer { rotationZ = sway?.value ?: 0f; val s = 1f + .22f * abs(hop.value); scaleX = s; scaleY = s }) {
@@ -266,9 +264,7 @@ private fun DrawPile(v: GameView, stage: Stage, w: Dp, onDraw: (() -> Unit)?) {
   val touch = remember { MutableInteractionSource() }
   val pressed by touch.collectIsPressedAsState()
   val push = animateFloatAsState(if (pressed) 1f else 0f, spring(.6f, 900f), label = "push")
-  val stir = if (onDraw != null) rememberInfiniteTransition(label = "draw").animateFloat(0f, 0f, infiniteRepeatable(keyframes {
-    durationMillis = 2_600; 0f at 0; 1f at 420 using FastOutSlowInEasing; 1f at 700; 0f at 1_150 using FastOutSlowInEasing
-  }), label = "stir") else null
+  val stir = if (onDraw != null) rememberNudge(5_200, keyframes { durationMillis = 1_150; 0f at 0; 1f at 420 using FastOutSlowInEasing; 1f at 700; 0f at 1_150 using FastOutSlowInEasing }) else null
   Box(Modifier.size(w, w * 1.45f).spot(stage, Spot.Deck).graphicsLayer { val s = 1f - .04f * push.value; scaleX = s; scaleY = s }
     .drawBehind {
       val round = CornerRadius(size.width * .14f)
@@ -345,14 +341,15 @@ private fun PendingDraw(t: Table, stage: Stage, modifier: Modifier = Modifier) {
 
 /** What a card needs to go on the pile. */
 @Composable
-private fun MatchPills(t: Table) = AnimatedContent(Triple(t.pendingDraw > 0, t.playableColors, t.pileTop.rank), label = "match", transitionSpec = {
+private fun MatchPills(t: Table) = AnimatedContent(Triple(t.pendingDraw > 0, t.playableColors, listOfNotNull("with".takeIf { t.needsBoth }, t.numberText)), label = "match", transitionSpec = {
   (fadeIn(tween(220, 60)) + scaleIn(tween(260, 60), .8f)) togetherWith (fadeOut(tween(120)) + scaleOut(tween(120), .8f)) using SizeTransform(clip = false) { _, _ -> tween(220) }
-}) { (pending, colors, rank) ->
+}) { (pending, colors, numbers) ->
   Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
     if (!pending) {
       colors.forEach { ColorPill(it) }
-      if (!rank.isWild) Text(rank.label, Modifier.clip(CircleShape).background(InkHigh).padding(horizontal = 10.dp, vertical = 3.dp), color = Paper,
-        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+      if (numbers.size == 2) Text("with", Modifier.align(Alignment.CenterVertically), color = Muted, style = MaterialTheme.typography.labelMedium)
+      numbers.lastOrNull()?.let { if (it != "with") Text(it, Modifier.clip(CircleShape).background(InkHigh).padding(horizontal = 10.dp, vertical = 3.dp), color = Paper,
+        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) }
     }
   }
 }

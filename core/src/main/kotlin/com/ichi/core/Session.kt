@@ -26,7 +26,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
-const val PROTOCOL_VERSION = 5
+const val PROTOCOL_VERSION = 7
 const val DEFAULT_PORT = 47_474
 
 @Serializable

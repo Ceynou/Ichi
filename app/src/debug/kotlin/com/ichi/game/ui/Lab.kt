@@ -126,6 +126,8 @@ class LabActivity : ComponentActivity() {
     val name = intent.getStringExtra("scene") ?: "all"
     val scenes = if (name == "all") Scenes.all.values.toList() else listOf((Scenes.all + weathers).getValue(name))
     Motion.wanted = true
+    // "--ez calm true" leaves out the moving backgrounds.
+    if (intent.getBooleanExtra("calm", false)) Look.ambience = false
     setMovingContent {
       IchiTheme {
         var round by remember { mutableStateOf(0) }

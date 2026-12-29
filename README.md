@@ -31,6 +31,15 @@ Needs Android 10, no pairing. A phone at a table announces it with Bluetooth Low
 
 Whoever gets rid of all cards is done, and the others play on until one is left. Players who are done or out see all hands: tap a player's box to pick one. The host records every game as a series of views and sends the recording to the others at the end. The last 50 are kept on each phone. A recording holds all hands, so it is only sent once the game is over.
 
+## Effects of your own
+
+Nothing about the built-in field effects is special: `EffectEditor` can make all of them from a blank page, and `ToolsTest` and `EditorTest` check that for the color effects and every built-in stack.
+
+- **What happens:** up to five triggers, each with the card it waits for (any, a type, a color or one exact card), what it does and to whom. "Playing a 7: swap hands" and "Playing a 0: reverse" are two of them.
+- **What goes on the pile** (`Matching`): the colors that go on each color, and which numbers go together: the same, one apart, higher, lower, both even or odd, a fixed total, any or none.
+- **Other rules:** contests, turn time, stack size, penalties and so on.
+- **How long:** a number of turns, with another effect to follow, or for good. A side effect that is on "From the start" is simply a house rule.
+
 ## Combos of your own
 
 `ComboRule` describes a made-up stack: a pattern of numbers, colors and sums or a list of exact cards, what it does, and what a contest costs. It depends on none of the built-in combos. Players make them in `ComboEditor`; they are saved in `modules.custom_combos`. `ComboIdeas` holds the examples.
@@ -39,7 +48,7 @@ Whoever gets rid of all cards is done, and the others play on until one is left.
 
 - The engine reports what just happened as `Happening`s (`Protocol.kt`), in the order they should be shown. They say how many cards moved, never which.
 - `Stage` turns them into cues, one after the other, and knows where everything is on the screen. The view itself is always current: animations never hold back what a player may do.
-- `Flights` moves the cards, `Effects` (with the ink toolkit in `Fx`) and `Feel` (vibration) answer the cues, `Results` shows contests and the end of a game. `Ambience` draws the weather of each field effect behind the table, and `Sounds` plays what `tools/sounds.py` made. `Motion` and `Ink` serve the other screens.
+- `Flights` moves the cards, `Effects` (with the ink toolkit in `Fx`) and `Feel` (vibration) answer the cues, `Results` shows contests and the end of a game. `Ambience` draws the weather of each field effect behind the table, and `Sounds` plays the files in `res/raw`. Sounds are off by default: the ones there are placeholders made by `tools/sounds.py`. To use others, replace the files and keep their names (`card`, `stack`, `draw`, `bluff`, `win` and so on, see `Sounds.Sound`), then switch them on under Settings. `Motion` and `Ink` serve the other screens.
 - Phones with animations switched off get a still but complete game, and the home screen offers to turn them on for Ichi only (`Motion`).
 
 Debug builds can loop any moment of a game, or what happens around a table: `adb shell am start -S -n com.ichi.game/.ui.LabActivity -e scene caught` (scenes are listed in `Lab.kt`, or `all`, or `field:shadow_realm` and the like) and `.ui.ScreenLabActivity -e scene lobby`.
@@ -49,9 +58,24 @@ Debug builds can loop any moment of a game, or what happens around a table: `adb
 ```
 ./gradlew :app:assembleDebug            # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :core:test :app:testDebugUnitTest
+./gradlew :app:assembleRelease          # optimized: smoother, and much easier on the battery
 ```
 
 If Gradle complains about "class file major version 71", your default Java is too new: set `JAVA_HOME` to JDK 25 or 21.
+
+## Smoothness and battery
+
+Measured on a Xiaomi M2012K11G (Android 15, 60 Hz, dim screen), optimized build, against bots:
+
+| | Redraws a second | One processor core in use |
+| --- | --: | --: |
+| Home screen | 0 | under 1% |
+| Bot game | 43 | 86% |
+| Waiting, no moving background | 34 | 63% |
+| Waiting, Red Inferno | 34 | 77% |
+| Waiting, Shadow Realm | 35 | 70% |
+
+Before, every table redrew 60 times a second without a break. Slow things now share one beat (`rest` in `Motion.kt`): about 25 pictures a second, and 60 only while something moves or time runs out. Anything endless should use `rememberSlowTime`, `rememberBreath` or `rememberNudge`, and change its state inside the frame, or each step costs two. `assemblePerf` is an optimized build that keeps the demo scenes, for measuring.
 
 ## Balance
 
@@ -61,15 +85,15 @@ The "Balanced" rules come from this. Score, where 0 is ideal and differences und
 
 | Players | plain Uno | Simple | Standard | Balanced |
 | --: | --: | --: | --: | --: |
-| 2 | 5.3 | 2.6 | 1.5 | 2.5 |
-| 3 | 4.3 | 4.0 | 3.4 | 1.2 |
-| 4 | 4.1 | 8.2 | 6.3 | 1.6 |
-| 6 | 4.7 | 11.7 | 8.9 | 3.6 |
-| 8 | 5.2 | 12.9 | 9.7 | 2.7 |
+| 2 | 5.3 | 2.6 | 1.3 | 2.3 |
+| 3 | 4.3 | 3.7 | 3.1 | 1.0 |
+| 4 | 4.1 | 7.1 | 5.3 | 1.2 |
+| 6 | 4.7 | 10.9 | 7.7 | 2.5 |
+| 8 | 5.2 | 12.5 | 8.5 | 3.2 |
 
 The score weighs targets set in `Stats.parts` before any result was seen, and plain Uno loses most of its points for having no stacks. It is about bots, not people.
 
-**Is Swap too strong?** Not against bots. `habits` measures a player who contests everything and draws up to a big hand to swap it away. With Balanced and 4 players that wins 0.83 times a fair share when it stops at 6 cards, and 0.36 times at 14. Starting with a Swap in hand is worth no more than starting with a number card. If it feels too strong at your table, limit it with `base_rules.swap_max_gap`.
+**Is Swap too strong?** Not against bots. `habits` measures a player who contests everything and draws up to a big hand to swap it away. With Balanced and 4 players that wins 0.84 times a fair share when it stops at 6 cards, and 0.32 times at 14. Starting with a Swap in hand is worth no more than starting with a number card. If it feels too strong at your table, limit it with `base_rules.swap_max_gap`.
 
 ## How open points in the spec were settled
 
@@ -78,7 +102,9 @@ Every doubtful mechanic is a setting under Edit rules. The built-in field effect
 | Question | Default | Setting (JSON) |
 | :-- | :-- | :-- |
 | Which card of a stack must go on the pile? | any card in it | `stack_bluffing.connect`: `any_card`, `visible_card`, `bottom_card` |
-| May a stack be played if none of its cards match the pile? | yes, but every claim includes that one does, so it is a bluff: four greens on a blue Shield claim a green Shield. Players are told which card must be hidden, and why a stack was caught. Off: a true claim that doesn't match can't be played | `stack_bluffing.mismatch_is_bluff` |
+| May a stack be played if none of its cards match the pile? | yes, as a bluff: every claim includes that one of the cards matches, whichever it is, so four greens on a blue Shield claim a green Shield. Off: a true claim that doesn't match is refused | `stack_bluffing.mismatch_is_bluff` |
+| May a card be played that everyone can see is wrong? | no. On: any card and any claim goes on anything, even on a draw stack, and stays unless someone contests. Single cards can then be contested too | `stack_bluffing.anything_goes` |
+| What if no cards are left to draw? | another deck is shuffled in, up to 4 in all, so penalties are paid in full. Off: the player gets what is left | `base_rules.new_deck_when_empty` |
 | What does catching a bluff earn? | the turn | `stack_bluffing.catch_reward`: `none`, `take_turn`, `discard`, `take_turn_and_discard` |
 | Shapes: four 4s, five 5s … nine 9s (from 5 colors; the usual deck has eight of each number) | discard as many again; the loser of a contest draws the size squared | `square`: `any_number`, `smallest`, `largest`, `reward`, `light_contest`, `max_draw`, `both_draw_on_contest` |
 | What does a caught bluffer pay? | takes the stack back and draws as many cards | `stack_bluffing.return_mode`, `cap_mode` |
@@ -96,12 +122,12 @@ Every doubtful mechanic is a setting under Edit rules. The built-in field effect
 | Is a colored Skip, Reverse or +2 "action" in the guess? | no, only wilds | `ichi.colored_actions_are_action` |
 | Who guesses the last card? | everyone, majority wins, ties go to the caller | `ichi.guess_mode`: `majority`, `caller_only` |
 | Silence Zone (named in the sample config, never defined) | off; only the next player may contest | edit the effect; Quiet Ending is the "no Ichi calls" version |
-| Inverted Colors: extra match or replacement? | extra match | the separate Swapped Colors effect is the strict version |
+| Soulmates (first called Inverted Colors): extra match or replacement? | extra match: Red also goes on Blue | the separate Twins effect (first called Swapped Colors) is the strict version: Red goes only on Blue. Both are a `matching` rule, which can be edited |
 | Does Flat Caps limit +2/+4 draws? | no | edit the effect: "Cap +2 and +4 draws too" |
 | Colors | 4, up to 7 | `deck.colors` |
 | Extra action cards: Again, Shield, Drop, Rain, Swap | none, up to 2 of each per color | `deck.again`, `shield`, `drop`, `rain`, `swap` |
 | What does a Shield fit on? | its color or another Shield, and any draw stack, which it cancels | |
-| Partners for Inverted and Swapped Colors with more colors | orange and violet; a color without a partner in the game stands alone | |
+| Partners for Soulmates and Twins with more colors | orange and violet; a color without a partner in the game stands alone | |
 | "Terrain" or "field effect"? | the same thing, now always called field effect; old names in JSON still load | `modules.field_effects` |
 | What follows Shadow Realm? | Realm of Truth: caught bluffers draw twice as much | edit the effect: "Then comes" |
 | What was Double Speed? | the old one is now Skip Ahead; Double Speed halves the time for a turn, Half Speed doubles it | |
@@ -111,4 +137,4 @@ Every doubtful mechanic is a setting under Edit rules. The built-in field effect
 | Totem | off; one card that saves its holder once, but whoever is seen with it is out | `deck.totem`, `elimination.totem_keeps` |
 | Starting hand | 10, because stacks empty 7 quickly | `base_rules.starting_hand` |
 
-Fixed rules: claims follow the visible card, claims everyone can see are false are refused, and field effects look only at the visible card, so they never give away a hidden one.
+Fixed rules: claims follow the visible card, claims everyone can see are false are refused (unless anything goes), and field effects look only at the visible card, so they never give away a hidden one.

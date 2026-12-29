@@ -33,17 +33,17 @@ object Look {
   private var prefs: SharedPreferences? = null
   private var _names by mutableStateOf(false)
   private var _ambience by mutableStateOf(true)
-  private var _sound by mutableStateOf(true)
+  private var _sound by mutableStateOf(false)
 
   /** Names in the players' boxes. */
   var names get() = _names; set(x) { _names = x; keep("names", x) }
   /** A moving background for each field effect. */
   var ambience get() = _ambience; set(x) { _ambience = x; keep("ambience", x) }
-  var sound get() = _sound; set(x) { _sound = x; Sounds.on = x; keep("sound", x) }
+  var sound get() = _sound; set(x) { _sound = x; Sounds.on = x; keep("sounds", x) }
 
   fun load(from: SharedPreferences) {
     prefs = from
-    _names = from.getBoolean("names", false); _ambience = from.getBoolean("ambience", true); _sound = from.getBoolean("sound", true)
+    _names = from.getBoolean("names", false); _ambience = from.getBoolean("ambience", true); _sound = from.getBoolean("sounds", false)
     Sounds.on = _sound
   }
   private fun keep(key: String, x: Boolean) { prefs?.edit { putBoolean(key, x) } }

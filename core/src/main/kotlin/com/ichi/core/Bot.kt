@@ -18,7 +18,7 @@ class Bot(
   /** Milliseconds to "think" before acting in the current phase. */
   fun delayFor(v: GameView): Long = when (val ph = v.phase) {
     is Phase.Turn -> rng.nextLong(900, 2200)
-    is Phase.Contest -> rng.nextLong(900, 3200)
+    is Phase.Contest -> if (ph.count == 1) rng.nextLong(400, 1100) else rng.nextLong(900, 3200)
     is Phase.Ichi -> if (ph.player == v.you) rng.nextLong(900, 2600) else rng.nextLong(1500, 3400)
     is Phase.Guess -> rng.nextLong(800, 2500)
     is Phase.Choice -> rng.nextLong(900, 2000)
@@ -58,6 +58,7 @@ class Bot(
     // Getting rid of the Totem takes a stack that nobody looks into.
     if (stacksOk && totem != null && v.hand.size <= 4) bluff(v, totem)?.takeIf(usable)?.let { return it }
     if (stacksOk && rng.nextDouble() < nerve / v.table.bluffMultiplier * if (plays.isEmpty()) 1.6 else 0.7) bluff(v)?.takeIf(usable)?.let { return it }
+    if (plays.isEmpty() && rules.anythingGoes && rng.nextDouble() < nerve) sneak(v)?.takeIf(usable)?.let { return it }
     if (plays.isEmpty()) return fallback(v)!!
     val urgent = v.players.any { it.id != v.you && it.playing && it.handCount <= 2 }
     return plays.maxBy { play ->
@@ -70,13 +71,20 @@ class Bot(
     }
   }
 
+  /** Any card at all, in the hope that nobody looks. */
+  private fun sneak(v: GameView): Action.Play? = v.hand.filter { it.rank != Rank.TOTEM }.randomOrNull(rng)?.let { card ->
+    rules.claimsFor(listOf(card), v.table).firstOrNull()?.let { play(v, it.claim, listOf(card)) }
+  }
+
   /** Nobody may contest, so the biggest lie is the best one. */
   private fun dump(v: GameView): Action.Play? {
     val hand = v.hand.sortedByDescending { it.rank == Rank.TOTEM }
     val m = rules.config.modules
-    val best = hand.filter { it.rank != Rank.TOTEM }.flatMap { top ->
+    // Bigger stacks can't be claimed, and equal cards make equal claims.
+    val most = maxOf(m.stackBluffing.maxStackSize, m.square.largest, rules.combos.maxOfOrNull { it.sizes.last } ?: 0)
+    val best = hand.filter { it.rank != Rank.TOTEM }.distinctBy { it.color to it.rank }.flatMap { top ->
       val rest = hand - top
-      (2..hand.size).flatMap { n -> rules.claimsFor(rest.take(n - 1) + top, v.table).map { it.claim to rest.take(n - 1) + top } }
+      (2..minOf(hand.size, most)).flatMap { n -> rules.claimsFor(rest.take(n - 1) + top, v.table).map { it.claim to rest.take(n - 1) + top } }
     }.maxByOrNull { (c, cards) ->
       val extra = when {
         c.type == PlayType.SQUARE && m.square.reward == JackpotReward.DISCARD_EXTRA -> c.count
@@ -113,7 +121,7 @@ class Bot(
     val options = v.hand.filter { it != totem }.shuffled(rng).take(5).flatMap { top ->
       // Get rid of what can't be played honestly.
       val junk = listOfNotNull(hide) + (v.hand - top).filter { it != totem }.shuffled(rng).sortedBy { rules.connects(it, v.table) }
-      (listOf(size, 3, 4) + rules.combos.map { it.sizes.first }).distinct().filter { it <= junk.size + 1 && (totem == null || hide != null || v.hand.size - it > 1) }.flatMap { n -> rules.claimsFor(junk.take(n - 1) + top, v.table).filter { !it.genuine }.map { it to junk.take(n - 1) + top } }
+      (listOf(size, 3, 4) + rules.combos.map { it.sizes.first }).distinct().filter { it <= junk.size + 1 && (totem == null || hide != null || v.hand.size - it > 1) }.flatMap { n -> rules.claimsFor(junk.take(n - 1) + top, v.table).filter { !it.genuine && rules.visibleLie(it.claim, v.table) == null }.map { it to junk.take(n - 1) + top } }
     }
     // Of a few ideas, the one that is easiest to believe for what it would cost.
     val (option, cards) = options.shuffled(rng).take(4).minByOrNull { (o, _) -> disbelief(o.claim, v.table) * (o.claim.count + rules.cheaterDrawsAtLeast(o.claim, v.table)) / o.claim.count } ?: return null
@@ -121,18 +129,39 @@ class Bot(
   }
 
   private fun doubt(v: GameView, ph: Phase.Contest): Double {
+    // It takes an attentive player to see it in time.
+    if (rules.visibleLie(ph.asClaim, v.table) != null) return NOTICES
+    if (ph.count == 1) return 0.0
     val prize = if (rules.config.modules.stackBluffing.catchReward == CatchReward.NONE) 0.0 else 0.05
-    val base = prize + disbelief(ph.asClaim, v.table)
+    val doubts = disbelief(ph.asClaim, v.table)
+    val decks = v.table.decks
+    // The cards they chose from. The more there were, the likelier a big claim is true.
+    val from = v.player(ph.owner).handCount + ph.count
     // The one card that would make it true may be in this very hand.
     rules.hiddenMatches(ph.asClaim, v.table)?.let { need ->
-      if (v.hand.count { (it.color to it.rank) in need } >= need.sumOf { rules.config.deck.perColor(it.second) }) return 1.0
+      if (v.hand.count { (it.color to it.rank) in need } >= need.sumOf { rules.config.deck.perColor(it.second) } * decks) return 1.0
     }
     if (ph.type == PlayType.SAME_DIGIT || ph.type == PlayType.SAME_ACTION || ph.type == PlayType.JACKPOT || ph.type == PlayType.SQUARE) {
       val held = v.hand.count { it.rank == ph.top.rank }
-      if (held + ph.count > rules.config.deck.copiesOf(ph.top.rank)) return 1.0
-      return (base + suspicion + held * 0.12 + stakes(v, ph)).coerceAtMost(0.95)
+      val left = rules.config.deck.copiesOf(ph.top.rank) * decks - held
+      if (ph.count > left) return 1.0
+      val real = chance(ph.count, from, left, rules.config.deck.size * decks - v.hand.size)
+      return (prize + minOf(doubts + held * 0.12, LIARS / (LIARS + real)) + suspicion + stakes(v, ph)).coerceAtMost(0.95)
     }
-    return (base + suspicion + stakes(v, ph)).coerceAtMost(0.9)
+    return (prize + doubts * minOf(1.0, 10.0 / from) + suspicion + stakes(v, ph)).coerceAtMost(0.9)
+  }
+
+  /** How likely [drawn] cards out of [all] hold at least [n] of the [good] ones. */
+  private fun chance(n: Int, drawn: Int, good: Int, all: Int): Double {
+    val total = maxOf(all, drawn)
+    // One good card after the other: how likely each number of them is in the hand.
+    var odds = doubleArrayOf(1.0)
+    for (i in 0 until good) {
+      val next = DoubleArray(odds.size + 1)
+      odds.forEachIndexed { k, p -> val hit = ((drawn - k).coerceAtLeast(0).toDouble() / (total - i).coerceAtLeast(1)).coerceAtMost(1.0); next[k + 1] += p * hit; next[k] += p * (1 - hit) }
+      odds = next
+    }
+    return odds.drop(n).sum()
   }
 
   /** How unlikely a claim sounds to someone who knows nothing else. */
@@ -177,4 +206,11 @@ class Bot(
 
   private fun bestColor(v: GameView) =
     v.hand.mapNotNull { it.color }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: v.table.colors.random(rng)
+
+  private companion object {
+    /** How often someone sees that a card isn't allowed. */
+    const val NOTICES = 0.6
+    /** How often someone claims a set they don't have, next to how often they have it. */
+    const val LIARS = 0.03
+  }
 }

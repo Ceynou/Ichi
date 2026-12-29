@@ -74,7 +74,8 @@ class EngineTest {
 
   @Test fun `one color may pretend to hide the matching card`() {
     val deck = DeckRules(shield = 1)
-    val f = Fixture(quiet.copy(deck = deck), pile = c(BLUE, SHIELD))
+    val lies = quiet { copy(stackBluffing = stackBluffing.copy(mismatchIsBluff = true)) }
+    val f = Fixture(lies.copy(deck = deck), pile = c(BLUE, SHIELD))
     val s = arrayOf(c(GREEN, N5), c(GREEN, N8), c(GREEN, N1))
     f.give(f.p0, *s, *junk)
     f.e.rules.claimsFor(s.toList(), f.e.table).first().let { assertEquals("3 × green", it.claim.describe()); assertFalse(it.genuine); assertTrue(it.holds) }
@@ -84,27 +85,125 @@ class EngineTest {
     f.e.viewFor(0, 0).reveal!!.let { assertEquals("Doesn't match the pile", it.title); assertTrue(it.toString(), "nothing that matches blue or Shield" in it.toString()) }
     // With the Shield it is true.
     val real = arrayOf(c(GREEN, SHIELD), *s)
-    val g = Fixture(quiet.copy(deck = deck), pile = c(BLUE, SHIELD)); g.give(g.p0, *real, *junk)
+    val g = Fixture(lies.copy(deck = deck), pile = c(BLUE, SHIELD)); g.give(g.p0, *real, *junk)
     g.ok(g.play(g.p0, *real, type = PlayType.SAME_COLOR)); g.act(g.p1, Action.Contest)
     assertTrue(g.e.viewFor(0, 0).reveal!!.good)
     // Nothing to hide if the visible card matches.
     assertNull(g.e.rules.hiddenMatchText(Claim(PlayType.SAME_COLOR, c(BLUE, N1), 3, false), Table(c(BLUE, SHIELD), BLUE, 0, emptyList())))
   }
 
-  @Test fun `if the rules say so, a stack of one color is never called a bluff`() {
+  @Test fun `any card of a stack may be the match`() {
+    val cards = listOf(c(RED, N5), c(RED, N4), c(RED, N6), c(RED, DRAW2))
+    for (mismatch in listOf(true, false)) for (top in cards) {
+      val f = Fixture(quiet { copy(stackBluffing = stackBluffing.copy(mismatchIsBluff = mismatch)) }, pile = c(VIOLET, N5))
+      val s = (cards - top + top).toTypedArray()
+      f.give(f.p0, *s, *junk)
+      assertTrue(f.e.rules.claimsFor(s.toList(), f.e.table).any { it.claim.type == PlayType.SAME_COLOR && it.genuine })
+      f.ok(f.play(f.p0, *s, type = PlayType.SAME_COLOR))
+    }
+  }
+
+  @Test fun `three +2 on an Again are a bluff about the match`() {
+    val s = arrayOf(c(BLUE, DRAW2), c(GREEN, DRAW2), c(ORANGE, DRAW2))
+    val f = Fixture(quiet.copy(deck = DeckRules(6, again = 1)), pile = c(VIOLET, AGAIN))
+    f.give(f.p0, *s, *junk)
+    f.e.rules.claimsFor(s.toList(), f.e.table).first().let { assertEquals("3 × +2", it.claim.describe()); assertFalse(it.genuine); assertTrue(it.holds) }
+    f.ok(f.play(f.p0, *s, type = PlayType.SAME_ACTION))
+    assertEquals("One hidden card must be a violet +2", f.e.rules.hiddenMatchText((f.e.phase as Phase.Contest).asClaim, f.e.table))
+  }
+
+  @Test fun `with the pile rule on a true claim that does not match is refused`() {
     val f = Fixture(quiet { copy(stackBluffing = stackBluffing.copy(mismatchIsBluff = false)) }, pile = c(GREEN, N3))
     val s = arrayOf(c(RED, N5), c(RED, N8), c(RED, N1))
     f.give(f.p0, *s, *junk)
-    // It doesn't go on green, which only its owner is told.
+    // Only its owner is told.
     assertNotNull(f.play(f.p0, *s, type = PlayType.SAME_COLOR))
     assertEquals(6, f.hand(f.p0).size)
     assertEquals(listOf("3 × red"), f.e.rules.trueButUnfit(s.toList(), f.e.table).map { it.describe() })
     assertTrue(f.e.rules.claimsFor(s.toList(), f.e.table).none { it.claim.type == PlayType.SAME_COLOR || it.genuine })
-    val fits = arrayOf(c(RED, N3), s[1], s[2])
-    f.give(f.p0, *fits, *junk)
-    f.ok(f.play(f.p0, *fits, type = PlayType.SAME_COLOR))
-    f.act(f.p1, Action.Contest)
-    assertTrue(f.e.viewFor(0, 0).reveal!!.good)
+  }
+
+  private val anything get() = quiet { copy(stackBluffing = stackBluffing.copy(anythingGoes = true)) }
+
+  @Test fun `anything goes until someone contests`() {
+    val bad = c(BLUE, N5)
+    assertNotNull(Fixture().let { f -> f.give(f.p0, bad, *junk); f.play(f.p0, bad) })
+    // Nobody looks: it stays.
+    Fixture(anything).let { f ->
+      f.give(f.p0, bad, *junk); f.ok(f.play(f.p0, bad))
+      assertTrue(f.e.phase is Phase.Contest)
+      f.timeout()
+      assertEquals(bad, f.e.pile.last()); assertEquals(BLUE, f.e.activeColor); assertEquals(f.p1, f.turnOf())
+    }
+    // Someone does: it comes back with a penalty, and they take the turn.
+    Fixture(anything).let { f ->
+      f.give(f.p0, bad, *junk); f.ok(f.play(f.p0, bad)); f.act(f.p2, Action.Contest)
+      assertEquals("Not allowed", f.e.viewFor(0, 0).reveal!!.title)
+      assertEquals(3 + 1 + 2, f.hand(f.p0).size); assertEquals(f.p2, f.turnOf())
+    }
+    // A right card opens the same window, or the window would tell. It costs whoever contests it.
+    Fixture(anything).let { f ->
+      val good = c(RED, N5); f.give(f.p0, good, *junk); f.give(f.p1, *junk); f.ok(f.play(f.p0, good)); f.act(f.p1, Action.Contest)
+      assertEquals("It was allowed", f.e.viewFor(0, 0).reveal!!.title)
+      assertEquals(3 + 2, f.hand(f.p1).size); assertEquals(3, f.hand(f.p0).size)
+    }
+    // A wild always goes.
+    Fixture(anything).let { f -> val w = Card(900, null, Rank.WILD); f.give(f.p0, w, *junk); f.ok(f.play(f.p0, w, color = BLUE)); assertEquals(f.p1, f.turnOf()) }
+  }
+
+  @Test fun `ducking a draw stack when anything goes`() {
+    fun game() = Fixture(anything, pile = c(RED, DRAW2)).also { it.e.pendingDraw = 4 }
+    val dodge = c(RED, N5)
+    // The next one has to deal with it.
+    game().let { f -> f.give(f.p0, dodge, *junk); f.ok(f.play(f.p0, dodge)); f.timeout(); assertEquals(4, f.e.pendingDraw); assertEquals(f.p1, f.turnOf()) }
+    // Caught: the stack, twice as usual, and the penalty for the card.
+    game().let { f -> f.give(f.p0, dodge, *junk); f.ok(f.play(f.p0, dodge)); f.act(f.p1, Action.Contest); assertEquals(3 + 1 + 8 + 2, f.hand(f.p0).size); assertEquals(0, f.e.pendingDraw) }
+    // A true claim doesn't help, even with a +2 hidden in it.
+    game().let { f ->
+      val s = arrayOf(c(RED, DRAW2), c(RED, N3), c(RED, N5)); f.give(f.p0, *s, *junk)
+      f.ok(f.play(f.p0, *s, type = PlayType.SAME_COLOR)); f.act(f.p1, Action.Contest)
+      assertFalse(f.e.viewFor(0, 0).reveal!!.good)
+    }
+    // A real answer stands, and whoever doubted it takes the lot.
+    game().let { f -> val two = c(BLUE, DRAW2); f.give(f.p0, two, *junk); f.give(f.p2, *junk); f.ok(f.play(f.p0, two)); f.act(f.p2, Action.Contest); assertEquals(3 + 6, f.hand(f.p2).size); assertEquals(0, f.e.pendingDraw) }
+  }
+
+  @Test fun `another deck comes in when the cards run out`() {
+    fun game(on: Boolean) = Fixture(quiet.copy(baseRules = BaseRules(newDeckWhenEmpty = on))).also { f ->
+      val s = Array(6) { i -> c(CardColor.entries[i % 4], N6) }
+      f.e.pile.clear(); f.e.pile += c(RED, N6); f.e.drawPile.apply { while (size > 26) removeLast() }
+      f.give(f.p0, *s, *junk); f.give(f.p1, *junk)
+      f.ok(f.play(f.p0, *s, type = PlayType.SQUARE)); f.act(f.p1, Action.Contest)
+    }
+    assertEquals(3 + 26, game(false).let { it.hand(it.p1).size })
+    game(true).let { f ->
+      assertEquals(3 + 36, f.hand(f.p1).size); assertEquals(2, f.e.table.decks)
+      val all = f.e.players.flatMap { it.hand } + f.e.drawPile
+      assertEquals(all.size, all.distinctBy { it.id }.size)
+      // Nine 6s may be real now, which one deck of four colors rules out.
+      val nine = Claim(PlayType.SAME_DIGIT, c(RED, N6), 9, false)
+      val rules = Rules(quiet { copy(stackBluffing = stackBluffing.copy(maxStackSize = 10)) })
+      assertNull(rules.claimProblem(nine, f.e.table)); assertNotNull(rules.claimProblem(nine, f.e.table.copy(decks = 1)))
+    }
+  }
+
+  @Test fun `bots judge a big claim by the hand it came from`() {
+    fun doubts(hand: Int): Int {
+      val f = Fixture(quiet.copy(deck = DeckRules(6))); val s = Array(6) { i -> c(CardColor.entries[i], N6) }
+      f.e.pile.clear(); f.e.pile += c(RED, N6)
+      f.give(f.p0, *s, *Array(hand - 6) { c(GREEN, N1) }); f.give(f.p1, *junk)
+      f.ok(f.play(f.p0, *s, type = PlayType.SQUARE))
+      val v = f.e.viewFor(f.p1, 0)
+      return (0 until 400).count { Bot(f.e.rules, Random(it)).decide(v) == Action.Contest }
+    }
+    val few = doubts(12); val many = doubts(80)
+    assertTrue("$few of 400 with 12 cards, $many with 80", few > 160 && many < 80)
+  }
+
+  @Test fun `bots find a full house that starts on the pile`() {
+    val f = Fixture(pile = c(RED, N6))
+    val hand = listOf(c(BLUE, N6), c(GREEN, N9), c(BLUE, N9), c(YELLOW, N9), c(GREEN, N1))
+    assertTrue(f.e.rules.genuinePlays(hand, f.e.table).any { it.type == PlayType.FULL_HOUSE && it.usePile && it.cards.size == 4 })
   }
 
   @Test fun `a bluff may pretend to match the pile`() {
@@ -121,7 +220,10 @@ class EngineTest {
     val deck = DeckRules(colors = 7, again = 1, shield = 1, drop = 2, rain = 1, swap = 1)
     assertEquals(108, DeckRules().size); assertEquals(108, Deck.build(Random(1)).size)
     assertEquals(7 * (25 + 6) + 8, Deck.build(Random(1), deck).size)
-    assertEquals(ORANGE, Rules.paired(ORANGE, DeckRules(5).palette)); assertEquals(VIOLET, Rules.paired(ORANGE, DeckRules(6).palette))
+    // A color whose partner isn't in the game takes itself.
+    val swapped = listOf(Overrides(matching = Matching.pairs(false)))
+    assertEquals(listOf(ORANGE), Table(c(ORANGE, N1), ORANGE, 0, swapped, DeckRules(5).palette).playableColors)
+    assertEquals(listOf(VIOLET), Table(c(ORANGE, N1), ORANGE, 0, swapped, DeckRules(6).palette).playableColors)
     fun game(card: Card, pending: Int = 0) = Fixture(quiet.copy(deck = deck), n = 4, pile = if (pending > 0) c(RED, DRAW2) else c(RED, N2)).also { f ->
       f.e.players.forEach { f.give(it.id, *junk) }; f.give(f.p0, card, *junk); f.e.pendingDraw = pending; f.ok(f.play(f.p0, card))
     }
@@ -137,8 +239,8 @@ class EngineTest {
     assertEquals(3 + 1 + 8, f.hand(f.p0).size)
   }
 
-  @Test fun `a stack that does not match the pile is a bluff`() {
-    val f = Fixture()
+  @Test fun `a stack that does not match the pile can be a bluff`() {
+    val f = Fixture(quiet { copy(stackBluffing = stackBluffing.copy(mismatchIsBluff = true)) })
     val s = arrayOf(c(BLUE, N5), c(GREEN, N5))
     f.give(f.p0, *s, *junk)
     f.ok(f.play(f.p0, *s, type = PlayType.SAME_DIGIT))
@@ -148,7 +250,7 @@ class EngineTest {
 
   @Test fun `catching a bluff gives you the turn`() {
     fun run(reward: CatchReward, by: Int): Fixture = Fixture(quiet { copy(stackBluffing = stackBluffing.copy(catchReward = reward)) }, n = 4).also { f ->
-      val s = arrayOf(c(RED, N4), c(BLUE, N9))
+      val s = arrayOf(c(BLUE, N9), c(RED, N4))
       f.give(f.p0, *s, *junk); f.give((f.p0 + by) % 4, *junk)
       f.ok(f.play(f.p0, *s, type = PlayType.SAME_COLOR)); f.act((f.p0 + by) % 4, Action.Contest)
     }
@@ -230,12 +332,15 @@ class EngineTest {
   }
 
   @Test fun `rules saved by an older app follow the new defaults`() {
-    val old = quiet { copy(stackBluffing = stackBluffing.copy(mismatchIsBluff = false)) }.copy(baseRules = BaseRules(startingHand = 8))
+    val old = quiet.copy(baseRules = BaseRules(startingHand = 8))
     val now = old.fromOlderApp(1).modules
     assertEquals(StackBluffing(), now.stackBluffing); assertEquals(Combos(), now.combos)
     assertEquals(8, old.fromOlderApp(1).baseRules.startingHand)
-    // Saved after the first change: only the newest default moves.
-    assertEquals(old.modules.stackBluffing.copy(mismatchIsBluff = true), old.fromOlderApp(2).modules.stackBluffing)
+    // Version 5 had switched this off for everyone. Before that it was a choice.
+    val strict = quiet { copy(stackBluffing = stackBluffing.copy(mismatchIsBluff = false)) }
+    assertEquals(listOf(false, true, false), listOf(4, 5, 6).map { strict.fromOlderApp(it).modules.stackBluffing.mismatchIsBluff })
+    val named = quiet { copy(fieldEffects = fieldEffects.copy(custom = listOf(Presets.byId("inverted_colors").copy(name = "Inverted Colors"), Presets.byId("swapped_colors").copy(name = "Mine")))) }
+    assertEquals(listOf("Soulmates", "Mine"), named.fromOlderApp(5).modules.fieldEffects.custom.map { it.name })
     assertEquals(ReturnMode.TOP_STAYS_REST_RETURN, quiet { copy(stackBluffing = stackBluffing.copy(returnMode = ReturnMode.TOP_STAYS_REST_RETURN)) }.fromOlderApp(1).modules.stackBluffing.returnMode)
   }
 

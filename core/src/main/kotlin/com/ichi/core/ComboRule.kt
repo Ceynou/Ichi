@@ -17,6 +17,8 @@ enum class NumberPattern {
   @SerialName("odd") ODD,
   /** Even and odd take turns. */
   @SerialName("alternating") ALTERNATING,
+  /** Sets of equal cards, as big as [ComboRule.sets] says: 3 and 2 make a full house. */
+  @SerialName("sets") SETS,
 }
 
 @Serializable
@@ -57,6 +59,7 @@ data class ComboRule(
   val kind: CardKind = CardKind.ANY,
   val numbers: NumberPattern = NumberPattern.ANY,
   val step: Int = 1,
+  val sets: List<Int> = listOf(3, 2),
   val colors: ColorPattern = ColorPattern.ANY,
   val colorSequence: List<CardColor> = emptyList(),
   /** Adds up the number cards. */
@@ -74,13 +77,14 @@ data class ComboRule(
   val bluffDraw: Int = 4,
   val contestDraw: Int = 3,
 ) {
-  val sizes get() = if (exact.isNotEmpty()) exact.size..exact.size else minCards..maxCards
+  val sizes get() = if (exact.isNotEmpty()) exact.size..exact.size else if (numbers == NumberPattern.SETS) sets.sum().let { it..it } else minCards..maxCards
 
   fun sanitized(): ComboRule {
     val least = minCards.coerceIn(2, 10)
     return copy(
       id = id.take(40), name = name.take(30), description = description.take(400),
       minCards = least, maxCards = maxCards.coerceIn(least, 10), step = step.coerceIn(1, 4),
+      sets = sets.map { it.coerceIn(1, 5) }.sortedDescending().let { s -> s.indices.lastOrNull { s.take(it + 1).sum() <= 10 }?.let { s.take(it + 1) } }?.takeIf { it.sum() > 1 } ?: listOf(3, 2),
       colorSequence = colorSequence.take(10), sumValue = sumValue.coerceIn(0, 90),
       colors = if (colors == ColorPattern.SEQUENCE && colorSequence.isEmpty()) ColorPattern.ANY else colors,
       exact = exact.take(10).takeIf { it.size > 1 }.orEmpty(),
@@ -95,7 +99,7 @@ data class ComboRule(
   private fun layouts(n: Int, among: List<Card>? = null): List<List<(Card) -> Boolean>> {
     if (exact.isNotEmpty()) return listOf(exact.map { s -> { c -> joker(c) || (s.color == null || s.color == c.color) && (s.rank == null || s.rank == c.rank) } })
     val byNumber: List<(Int, Card) -> Boolean> = when (numbers) {
-      NumberPattern.ANY, NumberPattern.DIFFERENT, NumberPattern.PAIRS -> listOf { _, _ -> true }
+      NumberPattern.ANY, NumberPattern.DIFFERENT, NumberPattern.PAIRS, NumberPattern.SETS -> listOf { _, _ -> true }
       NumberPattern.SAME -> (among?.map { it.rank }?.distinct() ?: Rank.entries).map { r -> { _, c -> c.rank == r } }
       NumberPattern.RUN -> (0..9 - (n - 1) * step).map { first -> { i, c -> c.rank.digit == first + i * step } }
       NumberPattern.EVEN -> listOf { _, c -> c.rank.digit?.rem(2) == 0 }
@@ -125,6 +129,11 @@ data class ComboRule(
       val jokers = cards.size - real.size
       if (jokers < single || (jokers - single) % 2 == 1) return false
     }
+    if (numbers == NumberPattern.SETS) {
+      // Wilds fill the gaps; the biggest group goes to the biggest set.
+      val have = real.groupingBy { it.rank }.eachCount().values.sortedDescending()
+      if (have.size > sets.size || have.zip(sets.sortedDescending()).any { (n, most) -> n > most }) return false
+    }
     if (colors == ColorPattern.DIFFERENT && ( real.any { it.color == null } || real.distinctBy { it.color }.size < real.size)) return false
     val total = cards.sumOf { it.rank.digit ?: 0 }
     return when (sum) {
@@ -152,18 +161,26 @@ data class ComboRule(
   fun couldBe(top: Card, count: Int): Boolean = count in sizes && layouts(count).any { places -> places.any { it(top) } } &&
     (exact.isNotEmpty() || (colors != ColorPattern.DIFFERENT || count <= CardColor.entries.size) && !(sum == SumRule.AT_MOST && (top.rank.digit ?: 0) > sumValue))
 
-  /** Looks for this combo in [pool], the biggest first, or the smallest if [small]. It gives up after a while, so it can miss one. */
-  fun find(pool: List<Card>, effort: Int = 400, small: Boolean = false, accept: (List<Card>) -> Boolean = { true }): List<Card>? {
+  /** Looks for this combo in [from], the biggest first, or the smallest if [small]. It gives up after a while, so it can miss one. */
+  fun find(from: List<Card>, effort: Int = 400, small: Boolean = false, accept: (List<Card>) -> Boolean = { true }): List<Card>? {
+    // Equal cards side by side, the biggest groups first, so that sets are soon complete.
+    val pool = if (numbers == NumberPattern.SETS) from.groupBy { it.rank }.values.sortedByDescending { if (it[0].rank.isWild) 0 else it.size }.flatten() else from
     for (n in if (small) sizes.toList() else sizes.reversed().toList()) for (places in layouts(n, pool)) {
       var left = effort
+      // Only hands of hundreds of cards get anywhere near this.
+      var looks = effort * 200
       val taken = mutableListOf<Card>()
       fun fill(): Boolean {
         if (taken.size == n) return together(taken) && accept(taken)
         for (c in pool) {
-          if (left <= 0) return false
-          if (c in taken || !places[taken.size](c)) continue
+          if (left <= 0 || looks-- <= 0) return false
+          if (!places[taken.size](c) || c in taken) continue
           if (exact.isEmpty() && !joker(c)) {
             if (numbers == NumberPattern.DIFFERENT && taken.any { !joker(it) && it.rank == c.rank }) continue
+            if (numbers == NumberPattern.SETS) {
+              val same = taken.count { it.rank == c.rank }
+              if (same >= sets.max() || same == 0 && taken.filterNot(::joker).distinctBy { it.rank }.size >= sets.size) continue
+            }
             if (colors == ColorPattern.DIFFERENT && taken.any { !joker(it) && it.color == c.color }) continue
           }
           left--

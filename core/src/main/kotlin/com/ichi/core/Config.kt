@@ -67,8 +67,12 @@ fun GameConfig.fromOlderApp(version: Int): GameConfig {
       returnMode = if (returnMode == ReturnMode.ACTION_STAYS_BUT_DRAW) ReturnMode.ALL_TO_HAND else returnMode,
       capMode = if (capMode == CapMode.CAPPED && drawCap == 4) CapMode.GAMBLER_EXEMPT_CAP else capMode) },
   )
-  if (version < 3) m = m.copy(stackBluffing = m.stackBluffing.copy(mismatchIsBluff = true))
   if (version < 4) m = m.copy(fieldEffects = m.fieldEffects.renamed())
+  // Version 5 had turned this off for everyone.
+  if (version == 5) m = m.copy(stackBluffing = m.stackBluffing.copy(mismatchIsBluff = true))
+  if (version < 6) m = m.copy(fieldEffects = m.fieldEffects.run { copy(custom = custom.map {
+    if (it.id == "inverted_colors" && it.name == "Inverted Colors") it.copy(name = "Soulmates") else if (it.id == "swapped_colors" && it.name == "Swapped Colors") it.copy(name = "Twins") else it
+  }) })
   return copy(modules = m)
 }
 
@@ -113,6 +117,8 @@ data class BaseRules(
   val spectatorsSeeHands: Boolean = true,
   /** Hands can only be swapped if yours isn't more than this much bigger than the other. 0 means no limit. */
   val swapMaxGap: Int = 0,
+  /** Shuffles in another deck once every card is in someone's hand. Off: whoever has to draw gets what is left. */
+  val newDeckWhenEmpty: Boolean = true,
 )
 
 /** What happens to someone who holds more than [Elimination.maxHand] cards. */
@@ -249,6 +255,8 @@ data class StackBluffing(
   val capComboPenalties: Boolean = false,
   /** Scales everything a caught bluffer draws. */
   val bluffPenaltyPercent: Int = 100,
+  /** Any card and any claim may be played, even one that everyone can see is wrong. It stands unless someone contests it. */
+  val anythingGoes: Boolean = false,
 )
 
 @Serializable

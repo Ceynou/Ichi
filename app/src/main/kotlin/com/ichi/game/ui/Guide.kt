@@ -131,10 +131,11 @@ private fun Guide(config: GameConfig, onBack: () -> Unit, onWalkthrough: (() -> 
             if (q.lightContest) "A wrong contest costs only the size." else "A wrong contest costs the same.")
         }
         Body(when (s.connect) {
-          StackConnect.ANY_CARD -> if (s.mismatchIsBluff) "Any stack also claims that at least one of its cards matches the pile. You can lie about that too: four greens on a blue 6 claim a green 6." else "At least one card in the stack must match the pile. Bluffs are free of that: you can also lie about matching."
+          StackConnect.ANY_CARD -> if (s.mismatchIsBluff) "Any stack also claims that at least one of its cards matches the pile. You can lie about that too: four greens on a blue 6 claim a green 6." else "At least one card in the stack must match the pile. Only a bluff may hide that nothing matches."
           StackConnect.VISIBLE_CARD -> "The face-up card must match the pile."
           StackConnect.BOTTOM_CARD -> if (s.mismatchIsBluff) "The first card you tap must match the pile, or the stack counts as a bluff." else "The first card you tap must match the pile. Bluffs are free of that: you can also lie about matching."
         })
+        if (s.enabled && s.anythingGoes) Body("Anything goes: you can play any card on anything, even if everyone can see that it's wrong. It stays unless someone contests it. That's why single cards can be contested too.")
         if (k.bigComboReward) Body("Stacks of ${k.rewardMinCards} or more also make the next player lose a turn, unless a wild is on top.")
       }
       val own = m.customCombos.filter { it.enabled }

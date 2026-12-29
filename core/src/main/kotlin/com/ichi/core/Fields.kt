@@ -1,5 +1,6 @@
 package com.ichi.core
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -30,6 +31,8 @@ enum class Hook {
   /** The player is the one who contested. */
   @SerialName("onWrongContest") ON_WRONG_CONTEST,
   @SerialName("onTurnStart") ON_TURN_START,
+  /** Draws by choice, not as a penalty. */
+  @SerialName("onDraw") ON_DRAW,
 }
 
 @Serializable
@@ -44,7 +47,9 @@ data class EffectCondition(
   val minCards: Int = 1,
   /** Skips the effect when the play survived a contest. */
   val unlessContestedAndWon: Boolean = false,
-)
+) {
+  fun sanitized() = copy(minCards = minCards.coerceIn(1, 10))
+}
 
 @Serializable
 enum class EffectTarget {
@@ -80,15 +85,71 @@ data class EffectSpec(
   fun sanitized() = copy(value = value.coerceIn(1, 10))
 }
 
+/** Something that happens, and what comes of it. */
+@Serializable
+data class Trigger(val hook: Hook, val condition: EffectCondition = EffectCondition(), val effect: EffectSpec = EffectSpec()) {
+  fun sanitized() = copy(condition = condition.sanitized(), effect = effect.sanitized())
+}
+
+/** Which numbers go on the number on the pile. */
+@Serializable
+enum class NumberMatch {
+  @SerialName("same") SAME,
+  /** The same, or one more or less. */
+  @SerialName("neighbor") NEIGHBOR,
+  @SerialName("same_or_higher") HIGHER,
+  @SerialName("same_or_lower") LOWER,
+  /** Even on even, odd on odd. */
+  @SerialName("even_odd") PARITY,
+  /** The two add up to [Matching.sum]. */
+  @SerialName("sum") SUM,
+  @SerialName("any") ANY,
+  /** Only colors count, for symbols too. */
+  @SerialName("none") NONE,
+}
+
+/** What goes on the pile, in place of "same color, number or symbol". Wild cards always do. */
+@Serializable
+data class Matching(
+  /** The colors that go on each color. One that isn't listed takes itself. */
+  val colors: Map<CardColor, Set<CardColor>> = emptyMap(),
+  val numbers: NumberMatch = NumberMatch.SAME,
+  val sum: Int = 10,
+  /** A number card on a number card needs both a color and a number that match. */
+  val both: Boolean = false,
+) {
+  fun numberFits(pile: Int, card: Int) = when (numbers) {
+    NumberMatch.SAME -> card == pile
+    NumberMatch.NEIGHBOR -> card in pile - 1..pile + 1
+    NumberMatch.HIGHER -> card >= pile
+    NumberMatch.LOWER -> card <= pile
+    NumberMatch.PARITY -> card % 2 == pile % 2
+    NumberMatch.SUM -> card + pile == sum
+    NumberMatch.ANY -> true
+    NumberMatch.NONE -> false
+  }
+
+  fun sanitized() = copy(colors = colors.filter { (on, those) -> those.isNotEmpty() && those != setOf(on) }, sum = if (numbers == NumberMatch.SUM) sum.coerceIn(0, 18) else 10,
+    both = both && numbers != NumberMatch.NONE && numbers != NumberMatch.ANY)
+
+  companion object {
+    private val partners = listOf(CardColor.RED to CardColor.BLUE, CardColor.GREEN to CardColor.YELLOW, CardColor.ORANGE to CardColor.VIOLET).flatMap { (a, b) -> listOf(a to b, b to a) }
+    /** Colors in pairs: each goes on its partner, and on itself if [too]. */
+    fun pairs(too: Boolean) = Matching(partners.associate { (a, b) -> a to if (too) setOf(a, b) else setOf(b) })
+  }
+}
+
 /** Rule changes that outrank every module while the effect is active. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class Overrides(
   val contestsDisabled: Boolean = false,
   val onlyNextPlayerContests: Boolean = false,
-  /** Red also matches Blue, Green also matches Yellow. */
-  val pairedColors: Boolean = false,
-  /** Red goes only on Blue and Blue only on Red; the same for Green and Yellow. */
-  val swappedColors: Boolean = false,
+  /** Of several active effects that change this, the newest counts. */
+  val matching: Matching? = null,
+  /** From rules of an older app: [sanitized] turns these two into [matching]. */
+  @EncodeDefault(EncodeDefault.Mode.NEVER) val pairedColors: Boolean = false,
+  @EncodeDefault(EncodeDefault.Mode.NEVER) val swappedColors: Boolean = false,
   val penaltyCap: Int? = null,
   /** The cap also limits what a +2/+4 victim draws. */
   val capLimitsDrawStacks: Boolean = false,
@@ -101,7 +162,13 @@ data class Overrides(
   val turnTimePercent: Int = 100,
   /** The biggest stack allowed, whatever is claimed. */
   val maxStack: Int? = null,
-)
+) {
+  fun sanitized() = copy(
+    matching = (matching ?: if (swappedColors) Matching.pairs(false) else if (pairedColors) Matching.pairs(true) else null)?.sanitized()?.takeIf { it != Matching() },
+    pairedColors = false, swappedColors = false,
+    penaltyCap = penaltyCap?.coerceIn(0, 20), bluffMultiplier = bluffMultiplier.coerceIn(1, 5),
+    turnTimePercent = turnTimePercent.coerceIn(25, 400), maxStack = maxStack?.coerceIn(1, 10))
+}
 
 @Serializable
 data class FieldEffect(
@@ -116,17 +183,22 @@ data class FieldEffect(
   val overrides: Overrides = Overrides(),
   /** The ID of the effect that begins when this one's turns are up. */
   val followedBy: String? = null,
+  /** More triggers, besides the one above. */
+  val also: List<Trigger> = emptyList(),
 ) {
+  val triggers get() = (if (triggerHook != Hook.NONE && effect != null) listOf(Trigger(triggerHook, condition, effect)) else emptyList()) + also
+  fun with(all: List<Trigger>): FieldEffect = all.firstOrNull().let { copy(triggerHook = it?.hook ?: Hook.NONE, condition = it?.condition ?: EffectCondition(), effect = it?.effect, also = all.drop(1)) }
+
   /** Does nothing in a game without timers. */
-  val onlyTime get() = effect == null && followedBy == null && overrides == Overrides(turnTimePercent = overrides.turnTimePercent) && overrides.turnTimePercent != 100
+  val onlyTime get() = effect == null && also.isEmpty() && followedBy == null && overrides == Overrides(turnTimePercent = overrides.turnTimePercent) && overrides.turnTimePercent != 100
 
   fun sanitized() = copy(
     id = id.take(40), name = name.take(30), description = description.take(160),
     duration = duration.copy(value = duration.value.coerceIn(if (duration.mode == DurationMode.TURNS) 1 else 0, 99)),
-    condition = condition.copy(minCards = condition.minCards.coerceIn(1, 10)),
+    condition = condition.sanitized(),
     effect = effect?.sanitized(),
-    overrides = overrides.copy(penaltyCap = overrides.penaltyCap?.coerceIn(0, 20), bluffMultiplier = overrides.bluffMultiplier.coerceIn(1, 5),
-      turnTimePercent = overrides.turnTimePercent.coerceIn(25, 400), maxStack = overrides.maxStack?.coerceIn(1, 10)),
+    also = also.filter { it.hook != Hook.NONE }.take(4).map { it.sanitized() },
+    overrides = overrides.sanitized(),
     followedBy = followedBy?.take(40)?.takeIf { it != id },
   )
 }
@@ -147,10 +219,10 @@ object Presets {
     FieldEffect("combo_surge", "Combo Surge", "A stack of 3 or more lets you discard 1 extra card.",
       duration = turns(8), triggerHook = Hook.ON_STACK_PLAYED,
       condition = EffectCondition(minCards = 3), effect = EffectSpec(EffectTarget.SELF, EffectAction.DISCARD, 1)),
-    FieldEffect("inverted_colors", "Inverted Colors", "Red and Blue match each other. So do Green and Yellow.",
-      duration = turns(8), overrides = Overrides(pairedColors = true)),
-    FieldEffect("swapped_colors", "Swapped Colors", "Red goes only on Blue, Green only on Yellow, and the other way round.",
-      duration = turns(6), overrides = Overrides(swappedColors = true)),
+    FieldEffect("inverted_colors", "Soulmates", "Red and Blue match each other. So do Green and Yellow.",
+      duration = turns(8), overrides = Overrides(matching = Matching.pairs(true))),
+    FieldEffect("swapped_colors", "Twins", "Red goes only on Blue, Green only on Yellow, and the other way round.",
+      duration = turns(6), overrides = Overrides(matching = Matching.pairs(false))),
     FieldEffect("shadow_realm", "Shadow Realm", "No contests. Every bluff goes unchallenged. The Realm of Truth follows.",
       duration = turns(3), overrides = Overrides(contestsDisabled = true), followedBy = "realm_of_truth"),
     FieldEffect("double_speed", "Double Speed", "You have half the time for your turn.",

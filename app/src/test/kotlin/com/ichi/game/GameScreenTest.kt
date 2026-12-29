@@ -132,19 +132,39 @@ class GameScreenTest {
 
   @Test fun `your own combo can be claimed, and one color that doesn't fit says what is missing`() {
     val rule = ComboRule("mix", "Mixed trio", colors = ColorPattern.DIFFERENT)
-    val config = GameConfig(modules = Modules(customCombos = listOf(rule)))
+    // With the lenient rule it would simply be a bluff.
+    val config = GameConfig(modules = Modules(customCombos = listOf(rule), stackBluffing = StackBluffing(mismatchIsBluff = false)))
     val cards = listOf(Card(1, CardColor.RED, Rank.N5), Card(2, CardColor.BLUE, Rank.N8), Card(3, CardColor.GREEN, Rank.N1), Card(4, CardColor.BLUE, Rank.N9))
     val sent = mutableListOf<Action>()
     ui.setContent { IchiTheme { GameScreen(state(cards).run { copy(config = config, view = view!!.copy(phase = Phase.Turn(0))) }, emptyFlow(), { sent += it }, {}, {}, {}) } }
     ui.onNodeWithContentDescription("Blue 8").performClick(); ui.onNodeWithContentDescription("Blue 9").performClick()
-    // Two blues can only pretend to hide a blue 2.
-    ui.onNodeWithText("2 × blue").assertExists()
-    ui.onNodeWithText("Bluff: no red or 2").assertExists()
+    // It is true, but nothing blue goes on this pile, so it can't be claimed.
+    ui.onNodeWithText("2 × blue").assertExists().assert(hasClickAction().not())
+    ui.onNodeWithText("Doesn't match red or 2").assertExists()
     ui.onAllNodesWithText("2 × 9", substring = true).onFirst().assertExists()
     ui.onNodeWithContentDescription("Blue 9").performClick()
     ui.onNodeWithContentDescription("Red 5").performClick(); ui.onNodeWithContentDescription("Green 1").performClick()
     ui.onNodeWithText("Mixed trio").performClick()
     ui.onNodeWithText("Play 3 cards").performClick()
     assertEquals(listOf<Action>(Action.Play(listOf(2, 1, 3), PlayType.CUSTOM, rule = "mix")), sent)
+  }
+
+  @Test fun `anything goes lets a wrong card be played, and contested`() {
+    val config = GameConfig(modules = Modules(stackBluffing = StackBluffing(anythingGoes = true)))
+    val cards = listOf(Card(1, CardColor.RED, Rank.N5), Card(2, CardColor.BLUE, Rank.N8), Card(3, CardColor.GREEN, Rank.N1))
+    val sent = mutableListOf<Action>()
+    var phase by mutableStateOf<Phase>(Phase.Turn(0))
+    ui.setContent { IchiTheme { GameScreen(state(cards).run { copy(config = config, view = view!!.copy(phase = phase)) }, emptyFlow(), { sent += it }, {}, {}, {}) } }
+    ui.onNodeWithContentDescription("Blue 8").performClick()
+    ui.onNodeWithText("It doesn't match red or 2. It stays unless someone contests").assertExists()
+    ui.onNodeWithText("Play it anyway").performClick()
+    assertEquals(listOf<Action>(Action.Play(listOf(2))), sent)
+    // Someone else's single card can be contested, without a word about whether it is right.
+    phase = Phase.Contest(1, Card(9, CardColor.GREEN, Rank.N8), 1, PlayType.SINGLE, "Green 8", listOf(0))
+    ui.waitForIdle()
+    ui.onNodeWithText("plays: Green 8", substring = true).assertExists()
+    ui.onNodeWithText("If it isn't allowed, they draw 2", substring = true).assertExists()
+    ui.onNodeWithText("Contest").performClick()
+    assertEquals(Action.Contest, sent.last())
   }
 }

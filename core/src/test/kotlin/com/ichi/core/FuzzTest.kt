@@ -12,10 +12,13 @@ class FuzzTest {
     type = r.pick(), duration = EffectDuration(r.pick(), r.nextInt(1, 9)), triggerHook = r.pick(),
     condition = EffectCondition(CardColor.entries.random(r).takeIf { r.nextBoolean() }, r.pick(), null, r.nextInt(1, 4), r.nextBoolean()),
     effect = EffectSpec(r.pick(), r.pick(), r.nextInt(1, 3)),
-    overrides = Overrides(r.nextInt(8) == 0, r.nextBoolean(), r.nextBoolean(), r.nextInt(4) == 0, r.nextInt(0, 5).takeIf { r.nextBoolean() }, r.nextBoolean(), r.nextBoolean(), r.nextBoolean(), r.nextInt(5) == 0, r.nextInt(1, 4), listOf(50, 100, 200).random(r), r.nextInt(1, 6).takeIf { r.nextInt(4) == 0 }),
-    followedBy = Presets.all.random(r).id.takeIf { r.nextInt(3) == 0 })
+    overrides = Overrides(r.nextInt(8) == 0, r.nextBoolean(), if (r.nextBoolean()) null else randomMatching(r), penaltyCap = r.nextInt(0, 5).takeIf { r.nextBoolean() }, capLimitsDrawStacks = r.nextBoolean(), skipGrantsBonusTurn = r.nextBoolean(), revealHighestDigit = r.nextBoolean(), ichiDisabled = r.nextInt(5) == 0, bluffMultiplier = r.nextInt(1, 4), turnTimePercent = listOf(50, 100, 200).random(r), maxStack = r.nextInt(1, 6).takeIf { r.nextInt(4) == 0 }),
+    followedBy = Presets.all.random(r).id.takeIf { r.nextInt(3) == 0 },
+    also = List(r.nextInt(3)) { Trigger(r.pick(), EffectCondition(cardRank = r.pick<Rank>().takeIf { r.nextBoolean() }), EffectSpec(r.pick(), r.pick(), r.nextInt(1, 3))) })
 
-  private fun randomCombo(r: Random, i: Int) = ComboRule("combo_$i", "Combo $i", enabled = r.nextInt(5) > 0, minCards = r.nextInt(2, 5), maxCards = r.nextInt(2, 7), kind = r.pick(), numbers = r.pick(), step = r.nextInt(1, 4),
+  private fun randomMatching(r: Random) = Matching(CardColor.entries.filter { r.nextBoolean() }.associateWith { CardColor.entries.filter { r.nextInt(3) == 0 }.toSet() }, r.pick(), r.nextInt(0, 19), r.nextBoolean())
+
+  private fun randomCombo(r: Random, i: Int) = ComboRule("combo_$i", "Combo $i", enabled = r.nextInt(5) > 0, minCards = r.nextInt(2, 5), maxCards = r.nextInt(2, 7), kind = r.pick(), numbers = r.pick(), step = r.nextInt(1, 4), sets = List(r.nextInt(1, 4)) { r.nextInt(1, 5) },
     colors = r.pick(), colorSequence = List(r.nextInt(4)) { r.pick<CardColor>() }, sum = r.pick(), sumValue = r.nextInt(5, 30),
     exact = if (r.nextInt(4) > 0) emptyList() else List(r.nextInt(1, 5)) { CardSlot(r.pick<CardColor>().takeIf { r.nextBoolean() }, r.pick<Rank>().takeIf { r.nextBoolean() }) },
     wildsFit = r.nextBoolean(), onAnything = r.nextBoolean(), results = List(r.nextInt(3)) { EffectSpec(r.pick(), r.pick(), r.nextInt(1, 3)) },
@@ -25,12 +28,12 @@ class FuzzTest {
     val custom = List(r.nextInt(4)) { randomEffect(r, it) }
     val ids = (Presets.all + custom).map { it.id }
     return GameConfig(
-      BaseRules(r.nextInt(3, 13), r.nextBoolean(), r.nextBoolean(), r.nextBoolean(), r.pick(), r.nextInt(1, 4), r.nextInt(0, 15), r.nextInt(0, 3), r.nextInt(1, 4), r.nextBoolean(), r.nextBoolean(), if (r.nextBoolean()) 0 else r.nextInt(1, 8)),
+      BaseRules(r.nextInt(3, 13), r.nextBoolean(), r.nextBoolean(), r.nextBoolean(), r.pick(), r.nextInt(1, 4), r.nextInt(0, 15), r.nextInt(0, 3), r.nextInt(1, 4), r.nextBoolean(), r.nextBoolean(), if (r.nextBoolean()) 0 else r.nextInt(1, 8), r.nextBoolean()),
       DeckRules(r.nextInt(4, 8), r.nextInt(3), r.nextInt(3), r.nextInt(3), r.nextInt(3), r.nextInt(3), r.nextBoolean()),
       Timers(enabled = r.nextInt(4) > 0, timeoutAction = r.pick(), speedBlitz = r.nextBoolean(), suddenDeath = r.nextBoolean()),
       Elimination(r.nextBoolean(), r.nextInt(10, 30), r.pick(), r.nextInt(3, 12)),
       Modules(
-        StackBluffing(r.nextInt(5) > 0, r.nextInt(2, 9), r.pick(), r.pick(), r.nextInt(1, 8), r.pick(), r.nextInt(0, 5), r.nextInt(0, 3), r.pick(), r.pick(), r.nextBoolean(), r.pick(), r.nextBoolean(), r.nextBoolean()),
+        StackBluffing(r.nextInt(5) > 0, r.nextInt(2, 9), r.pick(), r.pick(), r.nextInt(1, 8), r.pick(), r.nextInt(0, 5), r.nextInt(0, 3), r.pick(), r.pick(), r.nextBoolean(), r.pick(), r.nextBoolean(), r.nextBoolean(), anythingGoes = r.nextInt(4) == 0),
         Combos(r.nextBoolean(), r.nextBoolean(), r.nextBoolean(), r.nextBoolean(), r.nextBoolean(), r.nextInt(2, 5)),
         PokerHands(r.nextBoolean(), r.nextInt(3, 6), r.nextBoolean(), r.nextBoolean(), r.nextBoolean(), r.pick(), r.nextInt(1, 4), r.pick()),
         Jackpot(r.nextBoolean(), r.pick(), r.nextBoolean(), r.nextBoolean()),
@@ -47,7 +50,7 @@ class FuzzTest {
     val r = Random(seed)
     val n = r.nextInt(2, 9)
     val e = GameEngine(config, List(n) { Seat(it, "P$it", true) }, r, 0)
-    val cards = e.config.deck.size
+    val deck = e.config.deck
     val watchersSee = e.config.baseRules.spectatorsSeeHands
     val bots = List(n) { Bot(e.rules, r) }
     var now = 0L
@@ -62,7 +65,7 @@ class FuzzTest {
       val phase = e.phase
       val onTable = e.players.flatMap { it.hand } + e.drawPile + e.pile
       val hidden = if (phase is Phase.Contest) phase.count else 0
-      assertEquals("seed $seed step $step: cards", cards, onTable.size + hidden)
+      assertEquals("seed $seed step $step: cards", deck.size + (e.decks - 1) * deck.copy(totem = false).size, onTable.size + hidden)
       assertEquals("seed $seed: duplicates", onTable.size, onTable.distinctBy { it.id }.size)
       if (phase !is Phase.Contest) assertTrue("seed $seed: empty hand", e.players.all { it.playing == it.hand.isNotEmpty() })
       e.config.elimination.run { if (enabled && phase !is Phase.Contest) assertTrue("seed $seed: too many cards", e.players.all { it.hand.size <= maxHand }) }

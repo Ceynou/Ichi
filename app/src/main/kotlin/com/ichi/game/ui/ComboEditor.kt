@@ -59,7 +59,7 @@ fun describeResult(s: EffectSpec, self: String): String {
 fun describeCards(r: ComboRule): String {
   if (r.exact.isNotEmpty()) return "Exactly ${r.exact.size} cards: " + r.exact.joinToString { s -> listOfNotNull(s.color?.name?.lowercase(), s.rank?.label ?: "any card".takeIf { s.color == null } ?: "card").joinToString(" ") }
   val kind = when (r.kind) { CardKind.ANY -> ""; CardKind.NUMBER -> "number "; CardKind.ACTION -> "action " }
-  val size = if (r.minCards == r.maxCards) "${r.minCards}" else "${r.minCards} to ${r.maxCards}"
+  val size = r.sizes.run { if (first == last) "$first" else "$first to $last" }
   return listOfNotNull("$size ${kind}cards", when (r.numbers) {
     NumberPattern.ANY -> null
     NumberPattern.SAME -> "all the same number or symbol"
@@ -69,12 +69,13 @@ fun describeCards(r: ComboRule): String {
     NumberPattern.EVEN -> "all even"
     NumberPattern.ODD -> "all odd"
     NumberPattern.ALTERNATING -> "even and odd taking turns"
+    NumberPattern.SETS -> "sets of equal cards: ${r.sets.joinToString(" + ")}"
   }, when (r.colors) {
     ColorPattern.ANY -> null
     ColorPattern.SAME -> "all one color"
     ColorPattern.DIFFERENT -> "no two the same color"
     ColorPattern.ALTERNATING -> "two colors taking turns"
-    ColorPattern.SEQUENCE -> r.colorSequence.joinToString(", ") { it.name.lowercase() }.ifEmpty { null }?.let { "colored $it" + if (r.colorSequence.size < r.maxCards) " and so on" else "" }
+    ColorPattern.SEQUENCE -> r.colorSequence.joinToString(", ") { it.name.lowercase() }.ifEmpty { null }?.let { "colored $it" + if (r.colorSequence.size < r.sizes.last) " and so on" else "" }
   }, when (r.sum) {
     SumRule.NONE -> null
     SumRule.EXACTLY -> "adding up to ${r.sumValue}"
@@ -146,10 +147,16 @@ fun ComboEditor(start: ComboRule, fields: FieldEffects, onClose: () -> Unit, onS
         }
         Unfolding(exact) { ExactCards(r.exact, deck, slot, { slot = it }) { r = r.copy(exact = it) } }
         Unfolding(!exact) {
-          Stepper("At least", r.minCards, 2..10, true, " cards") { r = r.copy(minCards = it, maxCards = maxOf(it, r.maxCards)) }
-          Stepper("At most", r.maxCards, 2..10, true, " cards") { r = r.copy(maxCards = it, minCards = minOf(it, r.minCards)) }
+          Unfolding(r.numbers != NumberPattern.SETS) {
+            Stepper("At least", r.minCards, 2..10, true, " cards") { r = r.copy(minCards = it, maxCards = maxOf(it, r.maxCards)) }
+            Stepper("At most", r.maxCards, 2..10, true, " cards") { r = r.copy(maxCards = it, minCards = minOf(it, r.minCards)) }
+          }
           Options("Type", CardKind.entries, r.kind, { it.words() }, true) { r = r.copy(kind = it) }
-          Options("Numbers", NumberPattern.entries, r.numbers, { when (it) { NumberPattern.RUN -> "In a row"; NumberPattern.ALTERNATING -> "Even, odd, even…"; NumberPattern.DIFFERENT -> "All different"; else -> it.words() } }, true) { r = r.copy(numbers = it) }
+          Options("Numbers", NumberPattern.entries, r.numbers, { when (it) { NumberPattern.RUN -> "In a row"; NumberPattern.ALTERNATING -> "Even, odd, even…"; NumberPattern.DIFFERENT -> "All different"; NumberPattern.SETS -> "Sets"; else -> it.words() } }, true) { r = r.copy(numbers = it) }
+          Unfolding(r.numbers == NumberPattern.SETS) {
+            r.sets.forEachIndexed { i, n -> Stepper("Set ${i + 1}", n, 0..5, true, " equal cards", zero = "Remove") { x -> r = r.copy(sets = r.sets.mapIndexedNotNull { k, old -> if (k != i) old else x.takeIf { it > 0 } }.ifEmpty { listOf(2) }) } }
+            if (r.sets.size < 5 && r.sets.sum() < 10) TextButton({ r = r.copy(sets = r.sets + 1) }) { Text("Add a set") }
+          }
           Unfolding(r.numbers == NumberPattern.RUN) { Stepper("Going up by", r.step, 1..4, true) { r = r.copy(step = it) } }
           Options("Colors", ColorPattern.entries, r.colors, { when (it) { ColorPattern.ALTERNATING -> "Two taking turns"; ColorPattern.SEQUENCE -> "My own order"; ColorPattern.DIFFERENT -> "All different"; else -> it.words() } }, true) {
             r = r.copy(colors = it, colorSequence = r.colorSequence.ifEmpty { listOf(CardColor.RED, CardColor.GREEN) })

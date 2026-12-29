@@ -1,5 +1,13 @@
 package com.ichi.game.ui
 
+import android.os.SystemClock
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlinx.coroutines.delay
+import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
+import androidx.compose.animation.core.KeyframesSpec
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.State
 import android.animation.ValueAnimator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -183,6 +191,44 @@ fun <T> Changing(target: T, how: (from: T, to: T) -> Change?, modifier: Modifier
 }
 
 /** Rows that unfold and fold away again. What is leaving no longer counts for screen readers. */
+/** The rest between two pictures, in milliseconds, for what moves slowly but for long. */
+internal const val SLOW = 40L
+
+/** Waits for the next beat of [every] milliseconds. All slow things share the beat, so one picture shows them all and the screen rests in between. */
+internal suspend fun rest(every: Long = SLOW) = delay(every - SystemClock.uptimeMillis() % every)
+
+/** Goes from 0 to 1 every [period] milliseconds, for slow things that never end. About 20 pictures a second. */
+@Composable
+internal fun rememberSlowTime(period: Int): State<Float> {
+  val time = remember { mutableFloatStateOf(0f) }
+  LaunchedEffect(period) {
+    val start = withInfiniteAnimationFrameMillis { it }
+    while (true) { rest(); withInfiniteAnimationFrameMillis { time.floatValue = (it - start) % period / period.toFloat() } }
+  }
+  return time
+}
+
+/** Swings between 0 and 1 and back, once every [period] milliseconds. */
+@Composable
+internal fun rememberBreath(period: Int): State<Float> {
+  val time = rememberSlowTime(period)
+  return remember(time) { derivedStateOf { .5f - .5f * cos(2 * PI.toFloat() * time.value) } }
+}
+
+/** Makes the same small [move] every [period] milliseconds. In between nothing is drawn, so the phone can rest. */
+@Composable
+internal fun rememberNudge(period: Int, move: KeyframesSpec<Float>): State<Float> {
+  val at = remember { Animatable(0f) }
+  LaunchedEffect(period) {
+    while (true) {
+      val start = withInfiniteAnimationFrameMillis { it }
+      at.animateTo(0f, move)
+      delay(period - (withInfiniteAnimationFrameMillis { it } - start).coerceIn(0, period - 100L))
+    }
+  }
+  return at.asState()
+}
+
 @Composable
 fun Unfolding(visible: Boolean, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) = AnimatedVisibility(
   visible, modifier,

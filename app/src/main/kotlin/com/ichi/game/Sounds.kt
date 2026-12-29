@@ -13,7 +13,7 @@ object Sounds {
     OUT(R.raw.out), WIN(R.raw.win), LOSE(R.raw.lose), SWAP(R.raw.swap), TICK(R.raw.tick), NO(R.raw.no),
   }
 
-  @Volatile var on = true
+  @Volatile var on = false
   private var pool: SoundPool? = null
   private val ids = IntArray(Sound.entries.size)
 

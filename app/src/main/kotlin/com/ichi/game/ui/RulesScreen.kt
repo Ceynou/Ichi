@@ -93,7 +93,7 @@ fun RulesScreen(config: GameConfig, onChange: (GameConfig) -> Unit, onBack: () -
   Changing(if (json) 1 else if (editing != null) 2 else if (combo != null) 3 else if (checking) 4 else 0, { _, page -> Slide(if (page > 0) 1 else -1) }) { page ->
     when (page) {
       1 -> JsonPage(config, { json = false }) { onChange(it); json = false }
-      2 -> CompositionLocalProvider(LocalPalette provides config.deck.palette) { EffectEditor(remember { editing!! }, config.modules.fieldEffects.catalogue, { editing = null }) { onChange(config.withEffect(it)); editing = null } }
+      2 -> CompositionLocalProvider(LocalPalette provides config.deck.palette) { EffectEditor(remember { editing!! }, config.modules.fieldEffects.catalogue, config.deck.ranks, { editing = null }) { onChange(config.withEffect(it)); editing = null } }
       3 -> ComboEditor(remember { combo!! }, config.modules.fieldEffects, { combo = null }, { onChange(config.withCombo(it)); combo = null }, config.deck)
       4 -> BalanceScreen(config, checked, { checked = it }, { checking = false })
       else -> list.SaveableStateProvider("rules") {
@@ -246,6 +246,7 @@ private fun RulesEditor(c: GameConfig, set: ((GameConfig) -> Unit)?, onCombo: (C
     Unfolding(b.drawStacking) { Toggle("+2 can answer +4", null, b.draw2OnDraw4, on) { up(b.copy(draw2OnDraw4 = it)) } }
     Toggle("Drawing the stack ends the turn", null, b.drawSkipsTurn, on) { up(b.copy(drawSkipsTurn = it)) }
     Stepper("Cards you draw", b.drawCount, 1..5, on) { up(b.copy(drawCount = it)) }
+    Toggle("New deck when no cards are left", "Off: whoever has to draw only gets what's left", b.newDeckWhenEmpty, on) { up(b.copy(newDeckWhenEmpty = it)) }
     Toggle("Play on after someone is done", "Until only one player still has cards", b.playOn, on) { up(b.copy(playOn = it)) }
     Unfolding(b.playOn || c.elimination.enabled) { Toggle("Whoever is done sees all hands", null, b.spectatorsSeeHands, on) { up(b.copy(spectatorsSeeHands = it)) } }
     Options("After drawing, you may play", PlayAfterDraw.entries, b.playAfterDraw, { it.text }, on) { up(b.copy(playAfterDraw = it)) }
@@ -288,7 +289,8 @@ private fun RulesEditor(c: GameConfig, set: ((GameConfig) -> Unit)?, onCombo: (C
     Stepper("Largest stack", s.maxStackSize, 2..10, on) { up(s.copy(maxStackSize = it)) }
     Options("What must match the pile", StackConnect.entries, s.connect, { it.text }, on) { up(s.copy(connect = it)) }
     Unfolding(s.enabled) {
-      Toggle("A stack that doesn't match is a bluff", "You can lie about matching too. Off: a true claim that doesn't match can't be played", s.mismatchIsBluff, on) { up(s.copy(mismatchIsBluff = it)) }
+      Toggle("Stacks that don't match are allowed", "They count as a bluff. Off: a true claim that doesn't match the pile can't be played", s.mismatchIsBluff, on) { up(s.copy(mismatchIsBluff = it)) }
+      Toggle("Anything goes", "Play any card or claim on anything, even if everyone can see it's wrong. It stays unless someone contests. Single cards can be contested too, so games take longer", s.anythingGoes, on) { up(s.copy(anythingGoes = it)) }
       Options("Reward for catching a bluff", CatchReward.entries, s.catchReward, { it.text }, on) { up(s.copy(catchReward = it)) }
       Options("When a bluffer is caught", ReturnMode.entries, s.returnMode, { it.text }, on) { up(s.copy(returnMode = it)) }
       Unfolding(s.returnMode == ReturnMode.ACTION_STAYS || s.returnMode == ReturnMode.ACTION_STAYS_BUT_DRAW) { Toggle("Action cards left behind take effect", null, s.caughtActionsTakeEffect, on) { up(s.copy(caughtActionsTakeEffect = it)) } }
@@ -432,104 +434,12 @@ private fun RulesEditor(c: GameConfig, set: ((GameConfig) -> Unit)?, onCombo: (C
           }
         }
       }
-      if (on) TextButton({ onEdit(FieldEffect("custom_${UUID.randomUUID().toString().take(8)}", "", triggerHook = Hook.ON_CARD_PLAYED, effect = EffectSpec(), duration = EffectDuration(DurationMode.TURNS, 6))) }) { Text("Create your own effect") }
+      if (on) TextButton({ onEdit(FieldEffect("custom_${UUID.randomUUID().toString().take(8)}", "", duration = EffectDuration(DurationMode.TURNS, 6))) }) { Text("Create your own effect") }
     }
   }
 }
 
 private fun List<String>.flip(id: String) = if (id in this) this - id else this + id
-
-/** When nobody is in the middle of a play that a bonus turn could follow. */
-private val noExtraTurn = setOf(Hook.ON_TURN_START, Hook.ON_WRONG_CONTEST)
-
-/** Plain-language summary, also stored as the effect's description. */
-fun describeEffect(e: FieldEffect): String {
-  val parts = mutableListOf<String>()
-  e.effect?.takeIf { e.triggerHook != Hook.NONE }?.let { s ->
-    val card = listOfNotNull(e.condition.cardColor?.name?.lowercase(), when (e.condition.cardKind) { CardKind.ANY -> null; CardKind.NUMBER -> "number"; CardKind.ACTION -> "action" }, "card").joinToString(" ")
-    val size = if (e.condition.minCards > 1) " in a stack of ${e.condition.minCards}+" else ""
-    val what = describeResult(s, "that player")
-    parts += when (e.triggerHook) {
-      Hook.ON_CARD_PLAYED -> "Playing a $card$size: $what."
-      Hook.ON_STACK_PLAYED -> "Stacking with a visible $card$size: $what."
-      Hook.ON_CHEATER_CAUGHT -> "Getting caught bluffing: $what."
-      Hook.ON_WRONG_CONTEST -> "Contesting a stack that was true: $what."
-      Hook.ON_TURN_START -> "Starting a turn: $what."
-      Hook.NONE -> ""
-    }
-  }
-  val o = e.overrides
-  if (o.contestsDisabled) parts += "No contests."
-  if (o.onlyNextPlayerContests) parts += "Only the next player may contest."
-  if (o.pairedColors) parts += "Red matches Blue, Green matches Yellow."
-  if (o.swappedColors) parts += "Red goes only on Blue, Green only on Yellow, and the other way round."
-  if (o.bluffMultiplier > 1) parts += "Caught bluffers draw ${if (o.bluffMultiplier == 2) "twice" else "${o.bluffMultiplier} times"} as many cards."
-  if (o.turnTimePercent != 100) parts += "Turns last ${when (o.turnTimePercent) { 50 -> "half"; 200 -> "twice"; else -> "${o.turnTimePercent}% of" }} the usual time."
-  o.maxStack?.let { parts += if (it == 1) "No stacks." else "Stacks hold $it cards at most." }
-  if (o.ichiDisabled) parts += "Nobody can call Ichi."
-  if (o.skipGrantsBonusTurn) parts += "Skip gives a bonus turn."
-  if (o.revealHighestDigit) parts += "Highest number cards are shown."
-  o.penaltyCap?.let { parts += if (o.capLimitsDrawStacks) "Contest penalties and draw stacks stop at $it." else "Contest penalties stop at $it." }
-  return parts.joinToString(" ")
-}
-
-@Composable
-fun EffectEditor(start: FieldEffect, others: List<FieldEffect> = Presets.all, onClose: () -> Unit, onSave: (FieldEffect) -> Unit) {
-  BackHandler(onBack = onClose)
-  var e by remember { mutableStateOf(start) }
-  val summary = describeEffect(e)
-  Page {
-    Header("Your effect", onClose, "Cancel") {
-      TextButton({ onSave(e.copy(name = e.name.trim(), description = summary)) }, enabled = e.name.isNotBlank() && summary.isNotEmpty()) { Text("Save") }
-    }
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      OutlinedTextField(e.name, { e = e.copy(name = it.take(24)) }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
-      Changing(summary, { _, _ -> Fade }, Modifier.animateContentSize(tween(220, easing = Landing)), Alignment.TopStart) {
-        Text(it.ifEmpty { "Pick a trigger or a rule change." }, Modifier.fillMaxWidth(), color = if (it.isEmpty()) MaterialTheme.colorScheme.error else Paper)
-      }
-      Section("Trigger") {
-        Options("When", Hook.entries, e.triggerHook, { when (it) { Hook.NONE -> "Never"; Hook.ON_CARD_PLAYED -> "Any play"; Hook.ON_STACK_PLAYED -> "Stack played"; Hook.ON_CHEATER_CAUGHT -> "Bluffer caught"; Hook.ON_WRONG_CONTEST -> "Wrong contest"; Hook.ON_TURN_START -> "Turn starts" } }, true) {
-          e = e.copy(triggerHook = it, effect = e.effect ?: EffectSpec()).let { n -> if (it in noExtraTurn && n.effect?.action == EffectAction.EXTRA_TURN) n.copy(effect = EffectSpec()) else n }
-        }
-        Unfolding(e.triggerHook != Hook.NONE && e.triggerHook != Hook.ON_TURN_START) {
-          val k = e.condition
-          Options("Visible card color", listOf<CardColor?>(null) + LocalPalette.current, k.cardColor, { it?.label ?: "Any" }, true) { e = e.copy(condition = k.copy(cardColor = it)) }
-          Options("Visible card type", CardKind.entries, k.cardKind, { it.words() }, true) { e = e.copy(condition = k.copy(cardKind = it)) }
-          Stepper("Cards played, at least", k.minCards, 1..10, true) { e = e.copy(condition = k.copy(minCards = it)) }
-        }
-      }
-      Unfolding(e.triggerHook != Hook.NONE) { Section("Result") {
-        val s = e.effect ?: EffectSpec()
-        ResultOptions(s, e.triggerHook !in noExtraTurn) { e = e.copy(effect = it) }
-      } }
-      Section("Rule changes while active") {
-        val o = e.overrides
-        fun up(n: Overrides) { e = e.copy(overrides = n) }
-        Toggle("No contests", null, o.contestsDisabled, true) { up(o.copy(contestsDisabled = it)) }
-        Toggle("Only the next player contests", null, o.onlyNextPlayerContests, true) { up(o.copy(onlyNextPlayerContests = it)) }
-        Toggle("Paired colors", null, o.pairedColors, true) { up(o.copy(pairedColors = it)) }
-        Toggle("Swapped colors", null, o.swappedColors, true) { up(o.copy(swappedColors = it)) }
-        Stepper("Caught bluffers draw", o.bluffMultiplier, 1..5, true, "×") { up(o.copy(bluffMultiplier = it)) }
-        Options("Time for a turn", listOf(50, 100, 200), o.turnTimePercent, { when (it) { 50 -> "Half"; 100 -> "As usual"; else -> "Double" } }, true) { up(o.copy(turnTimePercent = it)) }
-        Stepper("Largest stack", o.maxStack ?: 0, 0..10, true, zero = "As usual") { up(o.copy(maxStack = it.takeIf { n -> n > 0 })) }
-        Toggle("No Ichi calls", null, o.ichiDisabled, true) { up(o.copy(ichiDisabled = it)) }
-        Toggle("Skip gives a bonus turn", null, o.skipGrantsBonusTurn, true) { up(o.copy(skipGrantsBonusTurn = it)) }
-        Toggle("Show highest number card", null, o.revealHighestDigit, true) { up(o.copy(revealHighestDigit = it)) }
-        Toggle("Cap contest penalties", null, o.penaltyCap != null, true) { up(o.copy(penaltyCap = if (it) 2 else null)) }
-        Unfolding(o.penaltyCap != null) {
-          Stepper("Cap", o.penaltyCap ?: 2, 0..20, true) { up(o.copy(penaltyCap = it)) }
-          Toggle("Cap +2 and +4 draws too", null, o.capLimitsDrawStacks, true) { up(o.copy(capLimitsDrawStacks = it)) }
-        }
-      }
-      Section("Field") {
-        Toggle("Main effect", "Replaces another one. Off: a side effect that joins in", e.type == FieldType.MAIN, true) { e = e.copy(type = if (it) FieldType.MAIN else FieldType.SIDE) }
-        val turns = if (e.duration.mode == DurationMode.TURNS) e.duration.value else 0
-        Stepper("Lasts", turns, 0..99, true, " turns", zero = "Until replaced") { e = e.copy(duration = if (it == 0) EffectDuration() else EffectDuration(DurationMode.TURNS, it)) }
-        Unfolding(turns > 0) { Options("Then comes", listOf<FieldEffect?>(null) + others.filter { it.id != e.id }, others.firstOrNull { it.id == e.followedBy }, { it?.name ?: "Nothing" }, true) { e = e.copy(followedBy = it?.id) } }
-      }
-    }
-  }
-}
 
 // ---- Rows ----
 

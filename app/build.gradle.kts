@@ -17,8 +17,16 @@ android {
 
   buildTypes {
     release {
-      isMinifyEnabled = false
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      isMinifyEnabled = true
+      isShrinkResources = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+      // The same key as debug builds, so that one can replace the other without losing anything. A store would need its own.
+      signingConfig = signingConfigs.getByName("debug")
+    }
+    // As fast as a release, with the demo scenes of a debug build. For measuring.
+    create("perf") {
+      initWith(getByName("release"))
+      matchingFallbacks += "release"
     }
   }
   compileOptions {
@@ -30,6 +38,11 @@ android {
     aidl = false
     buildConfig = false
     shaders = false
+  }
+
+  sourceSets.getByName("perf") {
+    kotlin.directories += "src/debug/kotlin"
+    manifest.srcFile("src/debug/AndroidManifest.xml")
   }
 
   testOptions {

@@ -69,7 +69,7 @@ private fun own(e: FieldEffect): Mood {
     o.turnTimePercent < 100 -> Mood(Color(0xFF5A1E4A), Color(0xFF241433), Weather.STREAKS, Color(0xFFFF8FC0))
     o.turnTimePercent > 100 -> Mood(Color(0xFF173C66), Color(0xFF181B33), Weather.WAVES, Color(0xFF6FA8E8))
     e.triggerHook != Hook.NONE && c != null -> Mood(androidx.compose.ui.graphics.lerp(c.paint, Ink, .55f), Ink, Weather.SHAPES, c.paint, c)
-    o.pairedColors || o.swappedColors -> Mood(Color(0xFF3A2446), Color(0xFF16323C), Weather.HALVES, Paper)
+    o.matching != null -> Mood(Color(0xFF3A2446), Color(0xFF16323C), Weather.HALVES, Paper)
     o.revealHighestDigit -> Mood(Color(0xFF3A3348), Color(0xFF17131F), Weather.BEAM, Paper)
     o.onlyNextPlayerContests || o.ichiDisabled -> Mood(Color(0xFF22324B), Color(0xFF14182A), Weather.RINGS, Color(0xFF9FB4D8))
     else -> CardColor.entries[Math.floorMod(e.id.hashCode(), 4)].let { Mood(androidx.compose.ui.graphics.lerp(it.paint, Ink, .7f), Ink, Weather.SHAPES, it.paint, it) }
@@ -101,8 +101,11 @@ private fun Scenery(e: FieldEffect, on: Boolean, onGone: () -> Unit) {
   LaunchedEffect(moving) {
     if (!moving) return@LaunchedEffect
     var last = withInfiniteAnimationFrameMillis { it }
-    // Half the frames are plenty for a background, and leave the phone cooler.
-    while (true) withInfiniteAnimationFrameMillis { if (it - last >= 30) { time += (it - last).coerceAtMost(100) / 1000f; last = it } }
+    // About 20 pictures a second are plenty for a background, and let the phone rest in between. Only fast things need more.
+    while (true) {
+      rest(if (mood.weather == Weather.STREAKS) SLOW / 2 else SLOW)
+      withInfiniteAnimationFrameMillis { time += (it - last).coerceAtMost(100) / 1000f; last = it }
+    }
   }
   Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = light.value }) {
     drawRect(Brush.verticalGradient(0f to mood.high, .55f to androidx.compose.ui.graphics.lerp(mood.high, mood.low, .45f), 1f to mood.low))

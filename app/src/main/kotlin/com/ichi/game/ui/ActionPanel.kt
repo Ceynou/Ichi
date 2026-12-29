@@ -8,11 +8,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -86,14 +82,19 @@ internal fun rememberClock(v: GameView): Clock {
     val start = withFrameMillis { it }
     var at = start
     do {
-      val now = withFrameMillis { it }
-      val goal = ((rest - (now - start)) / total).coerceIn(0f, 1f)
-      // Glides to a new time instead of jumping.
-      clock.left += (goal - clock.left) * if (Stage.motionOn) 1 - exp(-(now - at) / 70f) else 1f
-      // 0.8 beats a second at first, 2.4 at the end.
-      clock.phase = (clock.phase + (now - at) / 1000f * mix(2.4f, .8f, ramp(clock.left, 0f, .6f))) % 1f
-      clock.beat = if (Stage.motionOn) .5f - .5f * cos(2 * PI.toFloat() * clock.phase) else 0f
-      at = now
+      // Nobody sees the difference on a bar this slow, and the phone can rest in between.
+      if (at - start > 500) rest(if (clock.left > URGENT + .02f) SLOW else SLOW / 2)
+      // All of it inside the frame: a change made after it would need a second one.
+      val goal = withFrameMillis { now ->
+        val goal = ((rest - (now - start)) / total).coerceIn(0f, 1f)
+        // Glides to a new time instead of jumping.
+        clock.left += (goal - clock.left) * if (Stage.motionOn) 1 - exp(-(now - at) / 70f) else 1f
+        // 0.8 beats a second at first, 2.4 at the end.
+        clock.phase = (clock.phase + (now - at) / 1000f * mix(2.4f, .8f, ramp(clock.left, 0f, .6f))) % 1f
+        clock.beat = if (Stage.motionOn) .5f - .5f * cos(2 * PI.toFloat() * clock.phase) else 0f
+        at = now
+        goal
+      }
     } while (goal > 0f || clock.left > .002f)
     clock.left = 0f; clock.beat = 0f
   }
@@ -165,7 +166,7 @@ private fun named(text: String, players: List<PlayerView>) = buildAnnotatedStrin
 internal fun Watching(v: GameView, seen: Int, canRestart: Boolean, onAgain: () -> Unit, onLeave: () -> Unit) = Column(Modifier.fillMaxWidth().heightIn(min = PANEL).padding(12.dp), Arrangement.spacedBy(10.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
   val phase = when (val p = v.phase) {
     is Phase.Turn -> "${v.player(p.player).name}'s turn"
-    is Phase.Contest -> "${v.player(p.owner).name} claims: ${p.claim}"
+    is Phase.Contest -> "${v.player(p.owner).name} ${if (p.count == 1) "plays" else "claims"}: ${p.claim}"
     is Phase.Ichi -> "${v.player(p.player).name} has one card left"
     is Phase.Guess -> "The table guesses ${v.player(p.target).name}'s card"
     is Phase.Choice -> "${v.player(p.player).name} is choosing a reward"
@@ -184,7 +185,7 @@ internal fun Modifier.summons(on: Boolean, key: Any?): Modifier {
   val time = remember { Animatable(if (on) 1f else 0f) }
   LaunchedEffect(on, key) { if (on) { time.snapTo(0f); time.animateTo(1f, tween(700, easing = LinearEasing)) } else time.snapTo(0f) }
   if (!on) return this
-  val breath = if (Stage.motionOn) rememberInfiniteTransition(label = "wait").animateFloat(0f, 1f, infiniteRepeatable(tween(1_300, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "wait") else null
+  val breath = if (Stage.motionOn) rememberBreath(2_600) else null
   return drawBehind {
     val t = time.value * 700
     val h = size.height
@@ -227,8 +228,9 @@ private fun PanelContent(v: GameView, rules: Rules, cards: List<Card>, unpick: (
       is Phase.Contest -> {
         val mine = p.owner == v.you
         val waiting = waitingText(v, p.waitingFor)
-        Say("${if (mine) "You claim" else "${v.player(p.owner).name} claims"}: ${p.claim}", when {
+        Say("${if (mine) "You" else v.player(p.owner).name} ${if (p.count == 1) "play" else "claim"}${if (mine) "" else "s"}: ${p.claim}", when {
           v.you in p.waitingFor -> stakes(v, p, rules)
+          mine && p.count == 1 -> waiting
           mine -> "Keep a straight face. $waiting"
           v.table.onlyNextContests -> "Only the next player may contest"
           else -> waiting
@@ -268,6 +270,7 @@ private fun stakes(v: GameView, p: Phase.Contest, rules: Rules): String {
   val you = rules.contestorPenalty(c, rules.poolOf(c, v.table.pendingDraw), v.table)
   val reward = rules.config.modules.stackBluffing.catchReward
   val prize = (if (reward.turn) " and it's your turn" else "") + if (reward.discard) " and you discard 1" else ""
+  if (c.count == 1) return "If it isn't allowed, they draw $they$prize\nIf it is, you draw $you"
   return (rules.hiddenMatchText(c, v.table)?.let { "$it\n" } ?: "") + "If it's a bluff, they ${if (they > 0) "draw $they${if (rules.cheaterDrawIsKnown(c)) "" else "+"}" else "take it back"}$prize\nIf it's true, you draw $you"
 }
 
@@ -285,7 +288,7 @@ private fun MainButton(text: String, onClick: () -> Unit, modifier: Modifier = M
   val back by animateColorAsState(if (enabled) scheme.primary else scheme.onSurface.copy(alpha = .12f), tween(180), label = "button")
   val front by animateColorAsState(if (enabled) scheme.onPrimary else scheme.onSurface.copy(alpha = .38f), tween(180), label = "button")
   // Without a clock it only sways.
-  val sway = if (urgent != null && !urgent.ticking && Stage.motionOn) rememberInfiniteTransition(label = "sway").animateFloat(0f, 1f, infiniteRepeatable(tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "sway") else null
+  val sway = if (urgent != null && !urgent.ticking && Stage.motionOn) rememberBreath(1_400) else null
   val beat = { if (urgent == null) 0f else sway?.value ?: urgent.beat }
   Button(onClick, modifier.fillMaxWidth().height(56.dp).drawBehind {
     val b = beat()
@@ -341,7 +344,7 @@ private fun MyTurn(v: GameView, p: Phase.Turn, rules: Rules, cards: List<Card>, 
       val single = Claim(PlayType.SINGLE, cards.last(), 1, false)
       if (cards.size == 1) Say(rules.claimProblem(single, t) ?: "", if (t.pendingDraw == 0) "Tap more cards to hide it in a stack" else null)
       else if (t.pendingDraw > 0) Say(if (rules.config.deck.shield > 0) "Only draw cards or a Shield can answer a draw stack" else "Only draw cards can answer a draw stack")
-      else if (cards.none { rules.connects(it, t) }) Say("This stack doesn't match the pile", "One of the cards must match ${matchText(t)}")
+      else if (!rules.config.modules.stackBluffing.mismatchIsBluff && cards.none { rules.connects(it, t) }) Say("This stack doesn't match the pile", "One of the cards must match ${matchText(t)}")
       else Say("Nothing to claim with ${cards.last()} on top", "The last card you tap is the one others see")
     }
     cards.size > 1 -> {
@@ -354,9 +357,10 @@ private fun MyTurn(v: GameView, p: Phase.Turn, rules: Rules, cards: List<Card>, 
             Text("Doesn't match ${matchText(t)}", color = Muted, style = MaterialTheme.typography.labelMedium)
           }
         }
-        options.forEachIndexed { i, o -> key(o.claim.id) { ClaimChip(o, matchText(t), o === option, Modifier.arrives(i)) { chosen = o.claim.id } } }
+        options.forEachIndexed { i, o -> key(o.claim.id) { ClaimChip(o, matchText(t).takeIf { rules.visibleLie(o.claim, t) == null }, o === option, Modifier.arrives(i)) { chosen = o.claim.id } } }
       }
     }
+    option?.genuine == false -> Say(cards.single().toString(), if (t.pendingDraw > 0) "It doesn't answer the +${t.pendingDraw}. It stays unless someone contests" else "It doesn't match ${matchText(t)}. It stays unless someone contests")
     else -> Say(cards.single().toString(), playEffect(cards.single(), v, rules.config.baseRules.drawStacking))
   }
   if (wild && option != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -365,6 +369,7 @@ private fun MyTurn(v: GameView, p: Phase.Turn, rules: Rules, cards: List<Card>, 
   Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
     val label = when {
       wild && option != null && color == null -> "Pick a color"
+      option != null && !option.genuine && cards.size == 1 -> "Play it anyway"
       option != null && !option.genuine -> "Bluff with ${cards.size}"
       cards.size > 1 -> "Play ${cards.size} cards"
       else -> "Play"
@@ -414,10 +419,10 @@ private fun Modifier.chosen(selected: Boolean): Modifier {
 }
 
 @Composable
-private fun ClaimChip(o: ClaimOption, match: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) =
+private fun ClaimChip(o: ClaimOption, match: String?, selected: Boolean, modifier: Modifier, onClick: () -> Unit) =
   Column(modifier.heightIn(min = 48.dp).choice(selected, onClick).background(InkHigh).chosen(selected).padding(horizontal = 14.dp, vertical = 6.dp), Arrangement.Center, Alignment.CenterHorizontally) {
     Text(o.claim.describe(), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
-    Text(if (o.genuine) "True" else if (o.holds) "Bluff: no $match" else "Bluff", color = if (o.genuine) Good else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+    Text(if (o.genuine) "True" else if (match == null) "Bluff: not allowed" else if (o.holds) "Bluff: no $match" else "Bluff", color = if (o.genuine) Good else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
   }
 
 @Composable

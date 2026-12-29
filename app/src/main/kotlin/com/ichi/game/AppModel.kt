@@ -36,7 +36,7 @@ enum class Screen { HOME, JOIN, RULES, GUIDE, WALKTHROUGH, TABLE, REPLAYS, REPLA
 data class Preset(val name: String, val config: GameConfig)
 
 /** Goes up when defaults change, so that saved rules can follow. */
-private const val RULES = 4
+private const val RULES = 6
 
 class AppModel(app: Application) : AndroidViewModel(app) {
   private val prefs = app.getSharedPreferences("ichi", 0)
