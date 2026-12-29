@@ -4,6 +4,10 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNames
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonNamingStrategy
 
 @Serializable
@@ -11,16 +15,20 @@ data class GameConfig(
   val baseRules: BaseRules = BaseRules(),
   val deck: DeckRules = DeckRules(),
   val timers: Timers = Timers(),
+  val elimination: Elimination = Elimination(),
   val modules: Modules = Modules(),
 ) {
   /** Forces every knob into a range the engine and UI can handle; applied to anything imported. */
   fun sanitized() = copy(
-    deck = deck.sanitized(),
+    deck = deck.sanitized().let { it.copy(totem = it.totem && elimination.enabled) },
+    elimination = elimination.run { copy(maxHand = maxHand.coerceIn(10, 60), totemKeeps = totemKeeps.coerceIn(3, maxHand.coerceIn(10, 60))) },
     baseRules = baseRules.copy(
       startingHand = baseRules.startingHand.coerceIn(3, 12),
       punishmentMultiplierOnStack = baseRules.punishmentMultiplierOnStack.coerceIn(1, 5),
       drawStackPenaltyCap = baseRules.drawStackPenaltyCap.coerceIn(0, 50),
       contestorPoolBonus = baseRules.contestorPoolBonus.coerceIn(0, 10),
+      drawCount = baseRules.drawCount.coerceIn(1, 5),
+      swapMaxGap = baseRules.swapMaxGap.coerceIn(0, 30),
     ),
     timers = timers.copy(
       turnSeconds = timers.turnSeconds.coerceIn(5, 120),
@@ -34,7 +42,7 @@ data class GameConfig(
     modules = modules.copy(
       stackBluffing = modules.stackBluffing.run { copy(
         drawCap = drawCap.coerceIn(1, 20), fixedContestDraw = fixedContestDraw.coerceIn(0, 20),
-        minCheaterDraw = minCheaterDraw.coerceIn(0, 10), maxStackSize = maxStackSize.coerceIn(2, 10)) },
+        minCheaterDraw = minCheaterDraw.coerceIn(0, 10), maxStackSize = maxStackSize.coerceIn(2, 10), bluffPenaltyPercent = bluffPenaltyPercent.coerceIn(25, 400)) },
       combos = modules.combos.copy(rewardMinCards = modules.combos.rewardMinCards.coerceIn(2, 10)),
       pokerHands = modules.pokerHands.run { copy(minCards = minCards.coerceIn(3, 6), mismatchK = mismatchK.coerceIn(1, 10)) },
       jackpot = modules.jackpot.run { copy(cheaterDraw = cheaterDraw.coerceIn(0, 20), contestorDraw = contestorDraw.coerceIn(0, 20)) },
@@ -42,25 +50,38 @@ data class GameConfig(
       customCombos = modules.customCombos.take(30).map { it.sanitized() }.distinctBy { it.id },
       ichi = modules.ichi.run { copy(opponentDraw = opponentDraw.coerceIn(0, 10),
         bothRightDraw = bothRightDraw.coerceIn(0, 10), oneRightDraw = oneRightDraw.coerceIn(0, 10)) },
-      passiveEffects = modules.passiveEffects.run { copy(
-        maxActiveTerrains = maxActiveTerrains.coerceIn(1, 4),
+      fieldEffects = modules.fieldEffects.run { copy(
+        maxActive = maxActive.coerceIn(1, 4),
         rotateEveryTurns = rotateEveryTurns.coerceIn(0, 100),
-        customPassives = customPassives.take(30).map { it.sanitized() }.distinctBy { it.id }) },
+        custom = custom.take(30).map { it.sanitized() }.distinctBy { it.id }) },
     ),
   )
 }
 
 /** Rules saved by an older app: what was still at its old default moves to the new one. [version] is the one they were saved with. */
 fun GameConfig.fromOlderApp(version: Int): GameConfig {
-  val s = modules.stackBluffing.copy(mismatchIsBluff = true)
-  if (version >= 2) return copy(modules = modules.copy(stackBluffing = s))
-  return copy(modules = modules.copy(
-    combos = modules.combos.copy(bigComboReward = false),
-    stackBluffing = s.copy(
-      returnMode = if (s.returnMode == ReturnMode.ACTION_STAYS_BUT_DRAW) ReturnMode.ALL_TO_HAND else s.returnMode,
-      capMode = if (s.capMode == CapMode.CAPPED && s.drawCap == 4) CapMode.GAMBLER_EXEMPT_CAP else s.capMode,
-    ),
-  ))
+  var m = modules
+  if (version < 2) m = m.copy(
+    combos = m.combos.copy(bigComboReward = false),
+    stackBluffing = m.stackBluffing.run { copy(
+      returnMode = if (returnMode == ReturnMode.ACTION_STAYS_BUT_DRAW) ReturnMode.ALL_TO_HAND else returnMode,
+      capMode = if (capMode == CapMode.CAPPED && drawCap == 4) CapMode.GAMBLER_EXEMPT_CAP else capMode) },
+  )
+  if (version < 3) m = m.copy(stackBluffing = m.stackBluffing.copy(mismatchIsBluff = true))
+  if (version < 4) m = m.copy(fieldEffects = m.fieldEffects.renamed())
+  return copy(modules = m)
+}
+
+/** What was called Double Speed is now Skip Ahead, and the new effects join a list that had them all. */
+private fun FieldEffects.renamed(): FieldEffects {
+  val old = setOf("red_inferno", "tax_zone", "double_speed", "combo_surge", "inverted_colors", "swapped_colors", "shadow_realm", "flat_caps", "open_hand")
+  if ("skip_ahead" in pool || "skip_ahead" in active || custom.any { it.id == "skip_ahead" } || pool == Presets.main.map { it.id }) return this
+  fun id(s: String) = if (s == "double_speed") "skip_ahead" else s
+  return copy(
+    active = active.map(::id),
+    pool = if (pool.containsAll(old)) Presets.main.map { it.id } + (pool - old) else pool.map(::id),
+    custom = custom.map { if (it.id == "double_speed") it.copy(id = "skip_ahead") else it },
+  )
 }
 
 @Serializable
@@ -84,6 +105,35 @@ data class BaseRules(
   val drawStackPenaltyCap: Int = 12,
   /** Extra cards for wrongly contesting a real draw stack. */
   val contestorPoolBonus: Int = 0,
+  /** Cards drawn when you choose to draw. */
+  val drawCount: Int = 1,
+  /** The others play on after someone gets rid of their cards, until one player is left. */
+  val playOn: Boolean = true,
+  /** Whoever is done or out may look at every hand. */
+  val spectatorsSeeHands: Boolean = true,
+  /** Hands can only be swapped if yours isn't more than this much bigger than the other. 0 means no limit. */
+  val swapMaxGap: Int = 0,
+)
+
+/** What happens to someone who holds more than [Elimination.maxHand] cards. */
+@Serializable
+enum class TooMany {
+  /** Out of the game. The hand goes under the pile. */
+  @SerialName("out") OUT,
+  /** Out of the game. The others get the action cards at random, the rest goes under the pile. */
+  @SerialName("give_actions") GIVE_ACTIONS,
+  /** Stays in: the action cards go back into the deck and the player loses a turn. Out if that isn't enough. */
+  @SerialName("return_actions") RETURN_ACTIONS,
+}
+
+/** Too many cards put you out of the game. */
+@Serializable
+data class Elimination(
+  val enabled: Boolean = false,
+  val maxHand: Int = 25,
+  val tooMany: TooMany = TooMany.OUT,
+  /** Cards left in the hand of someone the Totem saved. */
+  val totemKeeps: Int = 10,
 )
 
 @Serializable
@@ -108,6 +158,7 @@ data class Timers(
   val suddenDeathDraw: Int = 2,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class Modules(
   val stackBluffing: StackBluffing = StackBluffing(),
@@ -118,7 +169,7 @@ data class Modules(
   /** Stacks you made up yourself. */
   val customCombos: List<ComboRule> = emptyList(),
   val ichi: IchiRules = IchiRules(),
-  val passiveEffects: PassiveEffects = PassiveEffects(),
+  @JsonNames("passive_effects") val fieldEffects: FieldEffects = FieldEffects(),
 )
 
 @Serializable
@@ -196,6 +247,8 @@ data class StackBluffing(
   val caughtActionsTakeEffect: Boolean = false,
   /** Lets [drawCap] also limit straight, jackpot and draw-stack penalties. */
   val capComboPenalties: Boolean = false,
+  /** Scales everything a caught bluffer draws. */
+  val bluffPenaltyPercent: Int = 100,
 )
 
 @Serializable
@@ -304,25 +357,26 @@ data class IchiRules(
   val coloredActionsAreAction: Boolean = false,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-data class PassiveEffects(
+data class FieldEffects(
   val enabled: Boolean = true,
-  val maxActiveTerrains: Int = 1,
-  /** Allows non-terrain passives to be active together with each other and with terrains. */
-  val allowStackingPassives: Boolean = true,
+  @JsonNames("max_active_terrains") val maxActive: Int = 1,
+  /** Lets effects that take no slot be active together with each other and with the main one. */
+  @JsonNames("allow_stacking_passives") val allowStacking: Boolean = true,
   /** Effects in play from the first turn. */
-  val activePassives: List<String> = listOf("red_inferno"),
-  /** Terrains that rotation and combos can bring in. */
-  val terrainPool: List<String> = Presets.terrains.map { it.id },
+  @JsonNames("active_passives") val active: List<String> = listOf("red_inferno"),
+  /** Effects that rotation and combos can bring in. */
+  @JsonNames("terrain_pool") val pool: List<String> = Presets.main.map { it.id },
   /** 0 turns rotation off. */
   val rotateEveryTurns: Int = 12,
-  /** A Jackpot, Square or Four of a Kind brings in a random terrain. */
-  val comboActivatesTerrain: Boolean = true,
+  /** A Jackpot, Square or Four of a Kind brings in a random effect. */
+  @JsonNames("combo_activates_terrain") val comboBringsEffect: Boolean = true,
   /** Your own effects. One with the ID of a built-in effect replaces it. */
-  val customPassives: List<PassiveEffect> = emptyList(),
+  @JsonNames("custom_passives") val custom: List<FieldEffect> = emptyList(),
 ) {
-  fun find(id: String): PassiveEffect? = customPassives.firstOrNull { it.id == id } ?: Presets.all.firstOrNull { it.id == id }
-  val catalogue: List<PassiveEffect> get() = Presets.all.map { find(it.id)!! } + customPassives.filter { c -> Presets.all.none { it.id == c.id } }
+  fun find(id: String): FieldEffect? = custom.firstOrNull { it.id == id } ?: Presets.all.firstOrNull { it.id == id }
+  val catalogue: List<FieldEffect> get() = Presets.all.map { find(it.id)!! } + custom.filter { c -> Presets.all.none { it.id == c.id } }
 }
 
 /** Ready-made rules to start from. */
@@ -331,7 +385,8 @@ enum class RuleSet(val title: String, val summary: String, val config: GameConfi
     BaseRules(startingHand = 7),
     DeckRules(),
     Timers(turnSeconds = 30, contestWindowSeconds = 10, ichiWindowSeconds = 5),
-    Modules(pokerHands = PokerHands(enabled = false), jackpot = Jackpot(enabled = false), square = Square(enabled = false), ichi = IchiRules(guessChallenge = false), passiveEffects = PassiveEffects(enabled = false)),
+    Elimination(),
+    Modules(pokerHands = PokerHands(enabled = false), jackpot = Jackpot(enabled = false), square = Square(enabled = false), ichi = IchiRules(guessChallenge = false), fieldEffects = FieldEffects(enabled = false)),
   )),
   STANDARD("Standard", "Everything on: poker hands, jackpots, shapes, guessing the last card and field effects.", GameConfig()),
   /** Found by simulation, see Balance.kt. */
@@ -348,7 +403,7 @@ enum class RuleSet(val title: String, val summary: String, val config: GameConfi
 }
 
 private fun GameConfig.withCustom(old: GameConfig) =
-  copy(modules = modules.copy(customCombos = old.modules.customCombos, passiveEffects = modules.passiveEffects.copy(customPassives = old.modules.passiveEffects.customPassives)))
+  copy(modules = modules.copy(customCombos = old.modules.customCombos, fieldEffects = modules.fieldEffects.copy(custom = old.modules.fieldEffects.custom)))
 
 object ConfigJson {
   @OptIn(ExperimentalSerializationApi::class)
@@ -362,6 +417,11 @@ object ConfigJson {
 
   @Serializable
   private data class Root(val gameConfig: GameConfig)
+
+  internal fun flat(c: GameConfig): Map<String, String> = buildMap {
+    fun walk(path: String, e: JsonElement) { if (e is JsonObject) e.forEach { (k, v) -> walk(if (path.isEmpty()) k else "$path.$k", v) } else put(path, (e as? JsonPrimitive)?.content ?: e.toString()) }
+    walk("", json.encodeToJsonElement(GameConfig.serializer(), c))
+  }
 
   fun encode(config: GameConfig): String = json.encodeToString(Root.serializer(), Root(config))
 

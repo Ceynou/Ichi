@@ -19,10 +19,18 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     var timeouts = 0
     /** One Ichi window per arrival at 1 card. */
     var ichiSpent = false
+    /** Set once the hand is empty. */
+    var place: Int? = null
+    /** Counts up with everyone who goes out. */
+    var outAt: Int? = null
+    /** Was seen with the Totem. */
+    var doomed = false
+    val playing get() = place == null && outAt == null
+    val totem get() = hand.firstOrNull { it.rank == Rank.TOTEM }
   }
 
   private class PlayedStack(val owner: Player, val cards: List<Card>, val claim: Claim, val color: CardColor?)
-  private class Active(val effect: PassiveEffect, val endsAtTurn: Int?)
+  private class Active(val effect: FieldEffect, val endsAtTurn: Int?)
 
   /** What happens once every prompt and Ichi window from the current play is done. */
   private class TurnEnd(var skips: Int = 0, var again: Boolean = false, /** Takes the turn, whoever was next. */ var to: Player? = null)
@@ -36,6 +44,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
   private var current = 0
   private var turn = 0
   private val effects = mutableListOf<Active>()
+  private val inPlay get() = players.filter { it.playing }
 
   var phase: Phase = Phase.Turn(seats.first().id)
     private set
@@ -68,9 +77,9 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     val first = drawPile.indexOfLast { it.rank.isNumber }
     pile += drawPile.removeAt(first)
     activeColor = pile.last().color!!
-    if (m.passiveEffects.enabled) m.passiveEffects.activePassives.distinct().mapNotNull(m.passiveEffects::find).forEach { e ->
-      val slotFree = e.type == PassiveType.PASSIVE || effects.count { it.effect.type == PassiveType.TERRAIN } < m.passiveEffects.maxActiveTerrains
-      if (slotFree && (m.passiveEffects.allowStackingPassives || effects.isEmpty())) activate(e)
+    if (m.fieldEffects.enabled) m.fieldEffects.active.distinct().mapNotNull(m.fieldEffects::find).forEach { e ->
+      val slotFree = e.type == FieldType.SIDE || effects.count { it.effect.type == FieldType.MAIN } < m.fieldEffects.maxActive
+      if (slotFree && (m.fieldEffects.allowStacking || effects.isEmpty())) activate(e)
     }
     current = rng.nextInt(players.size)
     say("${players[current].name} starts", LogKind.INFO)
@@ -86,6 +95,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     clock = now
     if (forPhase != null && forPhase != phaseId) return "Too late"
     val p = players.firstOrNull { it.id == playerId } ?: return "Not in this game"
+    if (!p.playing) return "You're only watching now"
     val ph = phase
     return when (action) {
       is Action.Play -> onTurn(p) { play(p, action) }
@@ -135,6 +145,12 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     if (a.cards.isEmpty() || a.cards.distinct().size != a.cards.size) return "Pick your cards"
     val cards = a.cards.map { id -> p.hand.firstOrNull { it.id == id } ?: return "You don't hold that card" }
     (phase as Phase.Turn).mustUse?.let { if (it !in a.cards) return "Only the card you drew can be played now" }
+    if (a.type == PlayType.SINGLE && cards.singleOrNull()?.rank == Rank.TOTEM && pendingDraw == 0) {
+      say("${p.name} shows the Totem", LogKind.PLAY)
+      p.doomed = true
+      finish(TurnEnd())
+      return null
+    }
     val claim = Claim(a.type, cards.last(), cards.size, a.usePile, rules.combos.firstOrNull { it.id == a.rule }.takeIf { a.type == PlayType.CUSTOM })
     (rules.claimProblem(claim, table) ?: rules.pileProblem(claim, cards, table))?.let { return it }
     val wildTop = claim.top.rank.isWild
@@ -156,7 +172,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     val contestors = when {
       !m.stackBluffing.enabled || t.contestsDisabled -> emptyList()
       t.onlyNextContests -> listOf(nextAfter(p).id)
-      else -> players.filter { it !== p }.map { it.id }
+      else -> inPlay.filter { it !== p }.map { it.id }
     }
     note(What.Played(p.id, claim.top, cards.size, waits = contestors.isNotEmpty()))
     if (contestors.isEmpty()) settle(null)
@@ -169,9 +185,13 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     p.timeouts = 0
     if (pendingDraw > 0) {
       takePool(p)
-      if (config.baseRules.drawSkipsTurn) finish(TurnEnd()) else enter(Phase.Turn(p.id), turnSeconds())
+      if (config.baseRules.drawSkipsTurn || !staysAfterDrawing(p)) finish(TurnEnd()) else enter(Phase.Turn(p.id), turnSeconds())
     } else {
-      val got = draw(p, 1, "")
+      val got = draw(p, config.baseRules.drawCount, "")
+      if (!staysAfterDrawing(p)) {
+        finish(TurnEnd())
+        return null
+      }
       when (config.baseRules.playAfterDraw) {
         PlayAfterDraw.ANY_CARD -> enter(Phase.Turn(p.id, hasDrawn = true), turnSeconds())
         PlayAfterDraw.DRAWN_CARD -> enter(Phase.Turn(p.id, hasDrawn = true, mustUse = got.lastOrNull()?.id), turnSeconds())
@@ -179,6 +199,18 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
       }
     }
     return null
+  }
+
+  /** Whether [p] still has a turn after drawing in the middle of it. Too many cards can end it. */
+  private fun staysAfterDrawing(p: Player): Boolean {
+    val skips = p.skipTurns
+    reckon()
+    if (p.playing && p.skipTurns > skips) {
+      // The turn to lose is this one.
+      p.skipTurns = skips
+      return false
+    }
+    return p.playing && inPlay.size > 1
   }
 
   private fun takePool(p: Player) {
@@ -201,7 +233,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
         return
       }
     }
-    if (pendingDraw > 0) takePool(p) else if (!ph.hasDrawn) draw(p, 1, "")
+    if (pendingDraw > 0) takePool(p) else if (!ph.hasDrawn) draw(p, config.baseRules.drawCount, "")
     penaliseStrikes(p, strikes)
     finish(TurnEnd())
   }
@@ -216,9 +248,9 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
 
   private fun turnSeconds(): Int {
     val t = config.timers
-    if (!t.speedBlitz) return t.turnSeconds
-    val halvings = (turn - 1).coerceAtLeast(0) / players.size / t.blitzEveryRounds
-    return maxOf(minOf(4, t.turnSeconds), t.turnSeconds shr halvings.coerceAtMost(10))
+    val halvings = if (t.speedBlitz) (turn - 1).coerceAtLeast(0) / players.size / t.blitzEveryRounds else 0
+    val usual = maxOf(minOf(4, t.turnSeconds), t.turnSeconds shr halvings.coerceAtMost(10))
+    return (usual * table.turnTimePercent / 100).coerceIn(minOf(3, usual), 300)
   }
 
   // ---- Stacks and contests ----
@@ -246,6 +278,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     val s = stack!!
     val t = table
     val pool = poolOf(s)
+    if (s.cards.any { it.rank == Rank.TOTEM }) s.owner.doomed = true
     if (rules.isGenuine(s.claim, s.cards, t)) {
       val n = rules.contestorPenalty(s.claim, pool, t)
       show("It was real", "${by.name} contested ${s.owner.name}'s ${s.claim.describe()} and draws $n", s.cards, true)
@@ -294,7 +327,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     fire(Hook.ON_CHEATER_CAUGHT, s.owner, s, end, survivedContest = false)
     val reward = m.stackBluffing.catchReward
     // It wouldn't be a reward if there were cards to draw or a turn to miss.
-    if (reward.turn && pendingDraw == 0 && by.skipTurns == 0) end.to = by
+    if (reward.turn && pendingDraw == 0 && by.skipTurns == 0 && !tooMany(by)) end.to = by
     if (reward.discard) prompts += by to ChoiceKind.DISCARD
     finish(end)
   }
@@ -356,9 +389,9 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
       if (s.claim.type == PlayType.SQUARE) reward(m.square.reward, s.cards.size)
       s.claim.rule?.let { rule ->
         rule.results.forEach { carryOut(it, p, end, rule.name) }
-        if (m.passiveEffects.enabled) rule.startsEffect?.let(m.passiveEffects::find)?.let(::activate)
+        if (m.fieldEffects.enabled) rule.startsEffect?.let(m.fieldEffects::find)?.let(::activate)
       }
-      if ((s.claim.type == PlayType.JACKPOT || s.claim.type == PlayType.SQUARE || s.claim.type == PlayType.FOUR_OF_A_KIND) && m.passiveEffects.comboActivatesTerrain) randomTerrain()
+      if ((s.claim.type == PlayType.JACKPOT || s.claim.type == PlayType.SQUARE || s.claim.type == PlayType.FOUR_OF_A_KIND) && m.fieldEffects.comboBringsEffect) randomField()
     }
     finish(end)
   }
@@ -368,7 +401,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
       Rank.SKIP -> if (table.skipGrantsBonusTurn) end.again = true else end.skips += times
       Rank.AGAIN -> end.again = true
       Rank.SHIELD -> pendingDraw = 0
-      Rank.REVERSE -> if (players.size == 2) end.skips += 1 else if (times % 2 == 1) {
+      Rank.REVERSE -> if (inPlay.size == 2) end.skips += 1 else if (times % 2 == 1) {
         direction = -direction
         note(What.Reversed(direction))
       }
@@ -379,13 +412,13 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     }
   }
 
-  // ---- Passive effects ----
+  // ---- Field effects ----
 
-  private fun activate(e: PassiveEffect) {
-    if (!m.passiveEffects.allowStackingPassives) effects.clear()
+  private fun activate(e: FieldEffect) {
+    if (!m.fieldEffects.allowStacking) effects.clear()
     effects.removeAll { it.effect.id == e.id }
-    if (e.type == PassiveType.TERRAIN) while (effects.count { it.effect.type == PassiveType.TERRAIN } >= m.passiveEffects.maxActiveTerrains) {
-      effects.remove(effects.first { it.effect.type == PassiveType.TERRAIN })
+    if (e.type == FieldType.MAIN) while (effects.count { it.effect.type == FieldType.MAIN } >= m.fieldEffects.maxActive) {
+      effects.remove(effects.first { it.effect.type == FieldType.MAIN })
     }
     // An effect that starts mid-turn lasts its full count of turns from the next one.
     effects += Active(e, if (e.duration.mode == DurationMode.TURNS) turn + e.duration.value + 1 else null)
@@ -393,10 +426,10 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     note(What.FieldStarted(e.id, e.name))
   }
 
-  private fun randomTerrain() {
-    if (!m.passiveEffects.enabled) return
-    m.passiveEffects.terrainPool.mapNotNull(m.passiveEffects::find)
-      .filter { e -> effects.none { it.effect.id == e.id } }.randomOrNull(rng)?.let(::activate)
+  private fun randomField() {
+    if (!m.fieldEffects.enabled) return
+    m.fieldEffects.pool.mapNotNull(m.fieldEffects::find)
+      .filter { e -> effects.none { it.effect.id == e.id } && (config.timers.enabled || !e.onlyTime) }.randomOrNull(rng)?.let(::activate)
   }
 
   private fun fire(hook: Hook, p: Player, s: PlayedStack?, end: TurnEnd?, survivedContest: Boolean) {
@@ -419,10 +452,10 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     val targets = when (spec.target) {
       EffectTarget.SELF -> listOf(p)
       EffectTarget.NEXT_PLAYER -> listOf(nextAfter(p))
-      EffectTarget.PREVIOUS_PLAYER -> listOf(players[wrap(players.indexOf(p) - direction)])
-      EffectTarget.RANDOM_OPPONENT -> listOf(players.filter { it !== p }.random(rng))
-      EffectTarget.ALL_OPPONENTS -> players.filter { it !== p }
-      EffectTarget.EVERYONE -> players
+      EffectTarget.PREVIOUS_PLAYER -> listOf(inPlay.filter { it !== p }.let { others -> if (direction > 0) others.lastOrNull { it.at < p.at } ?: others.last() else others.firstOrNull { it.at > p.at } ?: others.first() })
+      EffectTarget.RANDOM_OPPONENT -> listOf(inPlay.filter { it !== p }.random(rng))
+      EffectTarget.ALL_OPPONENTS -> inPlay.filter { it !== p }
+      EffectTarget.EVERYONE -> inPlay
     }
     when (spec.action) {
       EffectAction.DRAW -> targets.forEach { draw(it, spec.value, "from $source") }
@@ -432,7 +465,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
       EffectAction.SWAP_HANDS -> prompts += p to ChoiceKind.SWAP_HANDS
       // At the start of a turn this would hand one player the game, so it only counts for plays.
       EffectAction.EXTRA_TURN -> end?.again = true
-      EffectAction.REVERSE -> if (end != null) applyAction(Rank.REVERSE, 1, end) else if (players.size > 2) {
+      EffectAction.REVERSE -> if (end != null) applyAction(Rank.REVERSE, 1, end) else if (inPlay.size > 2) {
         direction = -direction
         note(What.Reversed(direction))
       }
@@ -447,13 +480,19 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
   }
 
   private fun resolve() {
-    players.firstOrNull { it.hand.isEmpty() }?.let { winner ->
+    reckon()
+    if (isOver) {
       prompts.clear()
-      say("${winner.name} wins!", LogKind.WIN)
-      note(What.Won(winner.id))
-      enter(Phase.Over(winner.id), null)
+      val ranking = players.filter { it.place != null }.sortedBy { it.place } + inPlay.sortedBy { it.hand.size } + players.filter { it.outAt != null }.sortedByDescending { it.outAt }
+      say("${ranking[0].name} wins!", LogKind.WIN)
+      note(What.Won(ranking[0].id))
+      enter(Phase.Over(ranking[0].id, ranking.map { it.id }), null)
       return
     }
+    prompts.removeAll { !it.first.playing }
+    // Nobody is asked to swap when no hand is close enough.
+    val gap = config.baseRules.swapMaxGap
+    prompts.removeAll { (p, kind) -> kind == ChoiceKind.SWAP_HANDS && gap > 0 && inPlay.none { it !== p && p.hand.size - it.hand.size <= gap } }
     prompts.firstOrNull()?.let { (p, kind) ->
       val cards = when (kind) {
         ChoiceKind.SWAP_HANDS -> emptyList()
@@ -464,41 +503,105 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
       return
     }
     players.forEach { if (it.hand.size != 1) it.ichiSpent = false }
-    if (m.ichi.enabled && !table.ichiDisabled) players.firstOrNull { it.hand.size == 1 && !it.ichiSpent }?.let { p ->
+    if (m.ichi.enabled && !table.ichiDisabled) inPlay.firstOrNull { it.hand.size == 1 && !it.ichiSpent }?.let { p ->
       p.ichiSpent = true
-      enter(Phase.Ichi(p.id, players.map { it.id }), config.timers.ichiWindowSeconds)
+      enter(Phase.Ichi(p.id, inPlay.map { it.id }), config.timers.ichiWindowSeconds)
       return
     }
     advance()
   }
 
+  private val isOver get() = inPlay.size <= 1 || !config.baseRules.playOn && players.any { it.place != null }
+
+  private fun tooMany(p: Player) = config.elimination.enabled && p.hand.size > config.elimination.maxHand
+
+  /** Takes everyone out of play who got rid of their cards, holds too many or was seen with the Totem. */
+  private fun reckon() {
+    do {
+      val p = inPlay.firstOrNull { it.doomed || it.hand.isEmpty() || it.hand.size == 1 && it.totem != null || tooMany(it) } ?: return
+      if (inPlay.size <= 1) return
+      if (p.doomed || p.hand.isNotEmpty() && !tooMany(p)) goOut(p, byTotem = true)
+      else if (p.hand.isEmpty()) {
+        p.place = players.count { it.place != null } + 1
+        if (!isOver) {
+          say("${p.name} is done and comes in ${ordinal(p.place!!)}", LogKind.WIN)
+          note(What.Finished(p.id, p.place!!))
+        }
+      } else burden(p)
+    } while (!isOver)
+  }
+
+  /** [p] holds too many cards. */
+  private fun burden(p: Player) {
+    val e = config.elimination
+    val totem = p.totem
+    val actions = p.hand.filter { it.rank.isAction }
+    if (totem != null) {
+      val lost = listOf(totem) + (p.hand - totem).shuffled(rng).drop(e.totemKeeps)
+      p.hand.removeAll(lost)
+      pile.addAll(0, lost)
+      say("The Totem saves ${p.name}, who keeps ${p.hand.size} cards", LogKind.FIELD)
+      note(What.Saved(p.id, true, lost.size))
+    } else if (e.tooMany == TooMany.RETURN_ACTIONS && actions.isNotEmpty() && p.hand.size - actions.size <= e.maxHand) {
+      p.hand.removeAll(actions)
+      drawPile.addAll(actions)
+      drawPile.shuffle(rng)
+      p.skipTurns = minOf(p.skipTurns + 1, 3)
+      say("${p.name} has too many cards, returns ${actions.size} action cards and loses a turn", LogKind.PENALTY)
+      note(What.Saved(p.id, false, actions.size))
+    } else goOut(p, byTotem = false)
+  }
+
+  private fun goOut(p: Player, byTotem: Boolean) {
+    p.outAt = players.count { it.outAt != null } + 1
+    say(if (byTotem) "${p.name} is out, seen with the Totem" else "${p.name} is out with ${p.hand.size} cards", LogKind.PENALTY)
+    note(What.Out(p.id, byTotem, p.hand.size))
+    val heirs = inPlay
+    if (config.elimination.tooMany == TooMany.GIVE_ACTIONS && heirs.isNotEmpty()) {
+      val given = p.hand.filter { it.rank.isAction }.shuffled(rng).groupBy { heirs.random(rng) }
+      given.forEach { (heir, cards) ->
+        p.hand.removeAll(cards)
+        heir.hand += cards
+        say("${heir.name} gets ${cards.size} of ${p.name}'s action cards", LogKind.INFO)
+        note(What.Inherited(p.id, heir.id, cards.size))
+      }
+    }
+    pile.addAll(0, p.hand)
+    p.hand.clear()
+  }
+
+  private fun ordinal(n: Int) = "$n" + when (n) { 1 -> "st"; 2 -> "nd"; 3 -> "rd"; else -> "th" }
+
   private fun advance() {
-    val end = turnEnd
-    if (end == null) {
-      enter(Phase.Turn(players[current].id), turnSeconds())
+    val from = players[current]
+    if (turnEnd == null && from.playing) {
+      enter(Phase.Turn(from.id), turnSeconds())
       return
     }
-    val bonus = bonusTurn
+    // Null only if the turn's own opening effect took the player out.
+    val end = turnEnd ?: TurnEnd()
+    val bonus = bonusTurn?.takeIf { it.playing }
     bonusTurn = null
     if (bonus != null) {
       current = players.indexOf(bonus)
       note(What.GoesAgain(bonus.id))
-    } else if (end.again) note(What.GoesAgain(players[current].id))
-    else if (end.to != null) {
+    } else if (end.again && from.playing) note(What.GoesAgain(from.id))
+    else if (end.to?.playing == true) {
       current = players.indexOf(end.to)
       say("${players[current].name} takes the turn", LogKind.CONTEST)
       note(What.TookTurn(players[current].id))
     } else {
       // Skipping everyone brings the turn back to the same player, never past them.
-      val steps = minOf(1 + end.skips, players.size)
-      for (i in 1 until steps) note(What.Skipped(players[wrap(current + direction * i)].id))
-      current = wrap(current + direction * steps)
+      val order = (1..players.size).map { players[wrap(current + direction * it)] }.filter { it.playing }
+      val steps = minOf(1 + end.skips, order.size)
+      order.take(steps - 1).forEach { note(What.Skipped(it.id)) }
+      current = order[steps - 1].at
     }
     while (players[current].skipTurns > 0) {
       players[current].skipTurns--
       say("${players[current].name} is skipped", LogKind.INFO)
       note(What.Skipped(players[current].id))
-      current = wrap(current + direction)
+      current = nextAfter(players[current]).at
     }
     beginTurn()
   }
@@ -509,9 +612,10 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
       effects.remove(it)
       say("${it.effect.name} fades", LogKind.FIELD)
       note(What.FieldFaded(it.effect.id, it.effect.name))
+      it.effect.followedBy?.let(m.fieldEffects::find)?.let(::activate)
     }
-    val every = m.passiveEffects.rotateEveryTurns
-    if (every > 0 && turn % every == 0) randomTerrain()
+    val every = m.fieldEffects.rotateEveryTurns
+    if (every > 0 && turn % every == 0) randomField()
     turnEnd = null
     fire(Hook.ON_TURN_START, players[current], null, null, false)
     resolve()
@@ -524,7 +628,9 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     val declined = a.card == null && a.player == null
     if (!declined) when (ph.kind) {
       ChoiceKind.SWAP_HANDS -> {
-        val other = players.firstOrNull { it.id == a.player && it !== p } ?: return "Pick another player"
+        val other = inPlay.firstOrNull { it.id == a.player && it !== p } ?: return "Pick another player"
+        val gap = config.baseRules.swapMaxGap
+        if (gap > 0 && p.hand.size - other.hand.size > gap) return "Your hand is more than $gap cards bigger"
         val mine = p.hand.toList()
         p.hand.clear(); p.hand += other.hand
         other.hand.clear(); other.hand += mine
@@ -565,7 +671,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     note(What.IchiCalled(p.id, target.id))
     if (p === target) {
       say("${p.name} calls ICHI!", LogKind.ICHI)
-      players.filter { it !== p }.forEach { draw(it, m.ichi.opponentDraw, "for Ichi") }
+      inPlay.filter { it !== p }.forEach { draw(it, m.ichi.opponentDraw, "for Ichi") }
       resolve()
     } else if (!m.ichi.guessChallenge) {
       say("${p.name} calls it before ${target.name}", LogKind.ICHI)
@@ -573,7 +679,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
     } else {
       say("${p.name} calls it before ${target.name}. Guess the last card!", LogKind.ICHI)
       votes.clear()
-      enter(Phase.Guess(target.id, p.id, if (m.ichi.guessMode == GuessMode.CALLER_ONLY) listOf(p.id) else players.filter { it !== target }.map { it.id }), config.timers.guessSeconds)
+      enter(Phase.Guess(target.id, p.id, if (m.ichi.guessMode == GuessMode.CALLER_ONLY) listOf(p.id) else inPlay.filter { it !== target }.map { it.id }), config.timers.guessSeconds)
     }
   }
 
@@ -633,7 +739,9 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
 
   private fun player(id: Int) = players.first { it.id == id }
   private fun wrap(i: Int) = i.mod(players.size)
-  private fun nextAfter(p: Player) = players[wrap(players.indexOf(p) + direction)]
+  private val Player.at get() = players.indexOf(this)
+  /** The next one still playing, [p] only if there is nobody else. */
+  private fun nextAfter(p: Player) = (1..players.size).map { players[wrap(p.at + it * direction)] }.first { it.playing }
 
   /** Draws up to [n] cards; when both piles run dry the player simply gets fewer. */
   private fun draw(p: Player, n: Int, why: String): List<Card> {
@@ -684,7 +792,7 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
       you = playerId,
       players = players.map { p ->
         PlayerView(p.id, p.name, p.isBot, p.hand.size, p.skipTurns > 0,
-          if (t.revealHighestDigit) p.hand.filter { it.rank.isNumber }.maxByOrNull { it.rank.digit!! } else null)
+          if (t.revealHighestDigit) p.hand.filter { it.rank.isNumber }.maxByOrNull { it.rank.digit!! } else null, p.place, p.outAt != null)
       },
       direction = direction,
       hand = player(playerId).hand.toList(),
@@ -699,8 +807,18 @@ class GameEngine(config: GameConfig, seats: List<Seat>, private val rng: Random,
       log = log.toList(),
       reveal = reveal,
       happenings = happenings.toList(),
+      hands = if (ph is Phase.Over || config.baseRules.spectatorsSeeHands && !player(playerId).playing) allHands() else emptyMap(),
+      stack = if (config.baseRules.spectatorsSeeHands && !player(playerId).playing) stack?.cards.orEmpty() else emptyList(),
     )
   }
+
+  private fun allHands() = players.associate { it.id to it.hand.toList() }
+
+  /** Everything, for a recording. */
+  fun openView(now: Long) = viewFor(players[0].id, now).copy(hand = emptyList(), phase = phase, hands = allHands(), stack = stack?.cards.orEmpty())
+
+  /** Whether any of [ids] can still win. */
+  fun anyPlaying(ids: Collection<Int>) = players.any { it.playing && it.id in ids }
 
   companion object { const val MAX_PLAYERS = 8 }
 }

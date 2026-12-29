@@ -10,6 +10,7 @@ import kotlin.random.Random
  * Every seat gets a random habit, so a rule set where one habit always wins shows up as unbalanced.
  */
 object Balance {
+  private fun Double.f() = "%.2f".format(this)
   private val nerves = listOf(0.0, 0.15, 0.35, 0.7)
   private val doubts = listOf(0.0, 1.0, 2.5)
 
@@ -62,9 +63,41 @@ object Balance {
     val score get() = parts.values.sumOf { minOf(it, 3.0) }
   }
 
+  /** How much hoarding cards for a Swap pays, among bots of every habit. */
+  private fun habits(games: Int) {
+    fun GameConfig.gap(n: Int) = base { copy(swapMaxGap = n) }
+    val b = RuleSet.BALANCED.config
+    val swap = std.deck { copy(swap = 1) }
+    for (n in listOf(2, 4, 6)) for ((name, c) in listOf("balanced" to b, "balanced, gap 5" to b.gap(5), "standard + swap" to swap)) for (h in listOf(6, 8, 10, 14)) Simulation.run(c, games, n, Habit.entries, 10, h).let { f ->
+      println("$n players, $name, hoards $h | fairness ${f.fairness} | " + Habit.entries.joinToString(" ") { "${it.title} ${f.wins(it).f()}" } + " | rounds ${f.rounds.f()}")
+    }
+  }
+
+  /** What one card is worth: a player starts with it in place of a random card. */
+  private fun cards(games: Int) {
+    val c = RuleSet.BALANCED.config.deck { copy(drop = 1, rain = 1) }.base { copy(playOn = false) }
+    val pool = Executors.newFixedThreadPool(10)
+    val jobs = listOf(2, 4, 6).flatMap { n -> listOf(Rank.N5, Rank.SKIP, Rank.REVERSE, Rank.DRAW2, Rank.AGAIN, Rank.SHIELD, Rank.DROP, Rank.RAIN, Rank.SWAP, Rank.WILD, Rank.WILD4).map { rank ->
+      Triple(n, rank, pool.submit(Callable { (0 until games).count { seed ->
+        val r = Random(seed); val e = GameEngine(c, List(n) { Seat(it, "P$it", true) }, r, 0)
+        val bots = List(n) { Bot(e.rules, r, nerves.random(r), 0.05, doubts.random(r)) }
+        val me = r.nextInt(n); val hand = e.players[me].hand
+        val i = e.drawPile.indexOfFirst { it.rank == rank }
+        if (i >= 0) { val old = hand.removeAt(0); hand += e.drawPile[i]; e.drawPile[i] = old }
+        var steps = 0
+        while (e.phase !is Phase.Over && steps++ < 4000) {
+          val p = when (val ph = e.phase) { is Phase.Turn -> ph.player; is Phase.Contest -> ph.waitingFor.random(r); is Phase.Ichi -> ph.waitingFor.random(r); is Phase.Guess -> ph.waitingFor.random(r); is Phase.Choice -> ph.player; is Phase.Over -> break }
+          e.submit(p, bots[p].decide(e.viewFor(p, 0))!!, 0)
+        }
+        (e.phase as? Phase.Over)?.winner == me
+      } })) } }
+    jobs.groupBy { it.first }.forEach { (n, l) -> println("$n players: " + l.joinToString { "${it.second.label} ${(it.third.get().toDouble() / games * n).f()}" }) }
+    pool.shutdown()
+  }
+
   private fun game(config: GameConfig, n: Int, seed: Int, s: Stats) {
     val r = Random(seed)
-    val e = GameEngine(config, List(n) { Seat(it, "P$it", true) }, r, 0)
+    val e = GameEngine(config.copy(baseRules = config.baseRules.copy(playOn = false)), List(n) { Seat(it, "P$it", true) }, r, 0)
     val ns = List(n) { r.nextInt(4) }; val ds = List(n) { r.nextInt(3) }
     val bots = List(n) { Bot(e.rules, r, nerves[ns[it]], r.nextDouble() * 0.12, doubts[ds[it]]) }
     val starter = (e.phase as? Phase.Turn)?.player
@@ -122,7 +155,6 @@ object Balance {
     return jobs.mapIndexed { i, (name, parts) -> Triple(name, configs[i].second, Stats(n).also { all -> parts.forEach { all.add(it.get()) } }) }.also { pool.shutdown() }
   }
 
-  private fun Double.f() = "%.2f".format(this)
   private const val HEAD = "score | rounds p90 | win by bluffing none/some/more/lots | win by contesting never/some/often | caught idle leader huge top stacked first | rule set"
   private fun line(name: String, s: Stats) = "${s.score.f()} | ${s.rounds.f()} ${s.longRounds.f()} | ${s.nerve.joinToString(" ") { it.f() }} | ${s.doubt.joinToString(" ") { it.f() }} | " +
     "${s.caughtShare.f()} ${s.idleShare.f()} ${s.leader.f()} ${s.huge.f()} ${s.topType.f()}(${PlayType.entries[s.byType.indices.maxBy { s.byType[it] }]}) ${s.stackShare.f()} ${(s.starterWins / s.games * s.players).f()} | $name" +
@@ -136,7 +168,7 @@ object Balance {
 
   /** Plain Uno: single cards only. */
   val plain = GameConfig(BaseRules(startingHand = 7, drawStacking = false, drawSkipsTurn = true, playAfterDraw = PlayAfterDraw.DRAWN_CARD), modules = Modules(
-    StackBluffing(enabled = false), Combos(false, false, false, false), PokerHands(false), Jackpot(false), Square(false), ichi = IchiRules(guessChallenge = false), passiveEffects = PassiveEffects(false)))
+    StackBluffing(enabled = false), Combos(false, false, false, false), PokerHands(false), Jackpot(false), Square(false), ichi = IchiRules(guessChallenge = false), fieldEffects = FieldEffects(false)))
 
   private fun variants() = listOf(
     "plain Uno" to plain, "simple" to RuleSet.SIMPLE.config, "standard" to std,
@@ -153,7 +185,7 @@ object Balance {
     "visible card must match" to std.stack { copy(connect = StackConnect.VISIBLE_CARD) },
     "poker: no reward" to std.mod { copy(pokerHands = pokerHands.copy(reward = PokerReward.NONE)) }, "poker: extra turn" to std.mod { copy(pokerHands = pokerHands.copy(reward = PokerReward.EXTRA_TURN)) }, "poker: straights from 3" to std.mod { copy(pokerHands = pokerHands.copy(minCards = 3)) },
     "no shapes" to std.mod { copy(square = Square(false)) }, "shapes from 3, max 12" to std.mod { copy(square = Square(smallest = 3, maxDraw = 12)) },
-    "no jackpot" to std.mod { copy(jackpot = Jackpot(false)) }, "no field effects" to std.mod { copy(passiveEffects = PassiveEffects(false)) }, "no Ichi" to std.mod { copy(ichi = IchiRules(false)) },
+    "no jackpot" to std.mod { copy(jackpot = Jackpot(false)) }, "no field effects" to std.mod { copy(fieldEffects = FieldEffects(false)) }, "no Ichi" to std.mod { copy(ichi = IchiRules(false)) },
   )
 
   /** A random mix of the knobs that matter, always with stacks and bluffing. */
@@ -164,7 +196,7 @@ object Balance {
     val straight = pick(3, 4); val shapeCap = pick(0, 10, 12, 16); val field = pick(true, true, false); val sameColor = pick(true, true, false); val visible = pick(false, false, true); val ends = pick(false, true)
     val c = std.base { copy(startingHand = hand, drawSkipsTurn = ends) }.copy(deck = DeckRules(colors, extra[0], extra[1], extra[2], extra[3], extra[4]))
       .stack { copy(maxStackSize = max, fixedContestDraw = if (wrong == 0) 2 else wrong, contestPenaltyMode = if (wrong == 0) ContestPenalty.STACK_SIZE else contestPenaltyMode, catchReward = catch, connect = if (visible) StackConnect.VISIBLE_CARD else StackConnect.ANY_CARD) }
-      .mod { copy(combos = combos.copy(sameColor = sameColor), pokerHands = pokerHands.copy(minCards = straight, reward = poker), square = square.copy(maxDraw = shapeCap), passiveEffects = passiveEffects.copy(enabled = field)) }
+      .mod { copy(combos = combos.copy(sameColor = sameColor), pokerHands = pokerHands.copy(minCards = straight, reward = poker), square = square.copy(maxDraw = shapeCap), fieldEffects = fieldEffects.copy(enabled = field)) }
     return "hand $hand, $colors colors, max $max, wrong ${if (wrong == 0) "size" else wrong}, again/shield/drop/rain/swap ${extra.joinToString("")}, catch $catch, poker $poker, straight $straight, shapes $shapeCap, field $field, same color $sameColor, visible $visible, draw ends turn $ends" to c
   }
 
@@ -186,6 +218,8 @@ object Balance {
       "tune" -> runAll(tuning(), args.getOrNull(1)?.toInt() ?: 3200).forEach { (n, _, s) -> println(line(n, s)) }
       "tables" -> for (n in listOf(2, 3, 4, 6, 8)) runAll(listOf("plain Uno" to plain) + (RuleSet.entries.map { it.title to it.config }), 2400, n)
         .forEach { (name, _, s) -> println(line("$n players: $name", s)) }
+      "habits" -> habits(args.getOrNull(1)?.toInt() ?: 3000)
+      "cards" -> cards(args.getOrNull(1)?.toInt() ?: 3000)
       "search" -> {
         val r = Random(args.getOrNull(2)?.toInt() ?: 1)
         val first = runAll(List(args.getOrNull(1)?.toInt() ?: 300) { mix(r) }, 400).sortedBy { it.third.score }

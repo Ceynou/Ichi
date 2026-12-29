@@ -1,6 +1,22 @@
 package com.ichi.game.ui
 
 import androidx.compose.animation.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.Canvas
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,9 +74,9 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-/** The frame around whoever's turn it is. It travels from tile to tile and fades while it's your turn. */
+/** A frame that travels from box to box: a solid one around whoever's turn it is, a [dotted] one around whoever is next. It fades while that is you. */
 @Stable
-private class TurnMarker {
+private class TurnMarker(private val dotted: Boolean) {
   val tiles = mutableStateMapOf<Int, Rect>()
   private var from: Rect? = null
   private var at by mutableStateOf<Int?>(null)
@@ -86,41 +102,80 @@ private class TurnMarker {
 
   fun DrawScope.paint() {
     val r = place() ?: return
-    if (shown.value > 0f) drawRoundRect(Vermilion, r.topLeft, r.size, CornerRadius(14.dp.toPx()), Stroke(2.5.dp.toPx()), shown.value.coerceAtMost(1f))
+    if (shown.value <= 0f) return
+    val alpha = shown.value.coerceAtMost(1f)
+    if (dotted) drawRoundRect(Paper, r.topLeft, r.size, CornerRadius(14.dp.toPx()), Stroke(3.dp.toPx(), cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(.1f, 7.dp.toPx()))), alpha)
+    else drawRoundRect(Vermilion, r.topLeft, r.size, CornerRadius(14.dp.toPx()), Stroke(3.5.dp.toPx()), alpha)
   }
 }
 
+internal fun ordinal(n: Int) = "$n" + when (n) { 1 -> "st"; 2 -> "nd"; 3 -> "rd"; else -> "th" }
+
+/** The others, as boxes in their own colors with a crest and the number of cards. [seen] is the player whose hand is shown below. */
 @Composable
-internal fun Opponents(v: GameView, stage: Stage) {
+internal fun Opponents(v: GameView, stage: Stage, names: Boolean, seen: Int?, onTap: ((Int) -> Unit)?) {
   val me = v.players.indexOfFirst { it.id == v.you }
   val others = (1 until v.players.size).map { v.players[(me + it) % v.players.size] }
   val current = actor(v.phase)
-  val next = (v.phase as? Phase.Turn)?.let { v.nextAfter(it.player) }
-  val marker = remember { TurnMarker() }
-  LaunchedEffect(current) { marker.go(current.takeIf { it != v.you }) }
+  val next = when (val p = v.phase) { is Phase.Turn -> v.nextAfter(p.player); is Phase.Contest -> v.nextAfter(p.owner); else -> null }?.takeIf { it != current }
+  val now = remember { TurnMarker(false) }
+  val then = remember { TurnMarker(true) }
+  LaunchedEffect(current) { now.go(current.takeIf { it != v.you }) }
+  LaunchedEffect(next) { then.go(next.takeIf { it != v.you }) }
   var area by remember { mutableStateOf<LayoutCoordinates?>(null) }
-  Column(Modifier.padding(horizontal = 12.dp).onPlaced { area = it }.drawWithContent { drawContent(); with(marker) { paint() } }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+  /** Who was tapped to learn their name. */
+  var asked by remember { mutableStateOf<Int?>(null) }
+  LaunchedEffect(asked) { if (asked != null) { delay(2_500); asked = null } }
+  Column(Modifier.padding(horizontal = 12.dp).onPlaced { area = it }.drawWithContent { drawContent(); with(then) { paint() }; with(now) { paint() } }, verticalArrangement = Arrangement.spacedBy(7.dp)) {
     others.chunked(if (others.size > 4) ceil(others.size / 2f).toInt() else 4).forEach { row ->
-      Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         row.forEach { p ->
-          val active = p.id == current
-          val fill = animateColorAsState(if (active) InkHigh else InkRaised, tween(260), label = "tile")
-          val quiet by animateColorAsState(if (active) Paper else Muted, tween(260), label = "status")
-          Column(
-            Modifier.weight(1f).fillMaxHeight().spot(stage, Spot.Seat(p.id)).onGloballyPositioned { c -> area?.takeIf { it.isAttached }?.let { marker.tiles[p.id] = it.localBoundingBoxOf(c) } }
-              .clip(RoundedCornerShape(14.dp)).drawBehind { drawRect(fill.value) }.padding(horizontal = 6.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-          ) {
-            Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            HandCount(p, stage)
-            // Always one line, so tiles don't jump as the turn moves.
-            Text(when { p.willSkip -> "Skipped"; active && v.phase is Phase.Turn -> "Playing"; p.id == next -> "Up next"; stage.cards.count(p) == 1 -> "Last card"; else -> " " }, Modifier.padding(top = 2.dp), maxLines = 1,
-              color = quiet, style = MaterialTheme.typography.labelSmall)
+          key(p.id) {
+            val b = banner(p.id)
+            val lit = animateFloatAsState(if (p.id == current) 1f else 0f, tween(260), label = "tile")
+            val here = animateFloatAsState(if (p.playing) 1f else .42f, tween(400), label = "in play")
+            val state = when { p.out -> "Out"; p.place != null -> "Finished ${ordinal(p.place!!)}"; p.willSkip -> "Skipped"; p.id == current && v.phase is Phase.Turn -> "Playing"; p.id == next -> "Up next"; else -> null }
+            Box(
+              Modifier.weight(1f).fillMaxHeight().spot(stage, Spot.Seat(p.id)).onGloballyPositioned { c -> area?.takeIf { it.isAttached }?.let { val r = it.localBoundingBoxOf(c); now.tiles[p.id] = r; then.tiles[p.id] = r } }
+                .graphicsLayer { alpha = here.value }.clip(RoundedCornerShape(14.dp))
+                .drawBehind {
+                  drawRect(Brush.linearGradient(listOf(lerp(b.deep, b.bright, .16f * lit.value), b.dark)))
+                  // The crest again, large and faint, like on a banner.
+                  withTransform({ translate(size.width * .3f, size.height * .12f); scale(1.5f, 1.5f) }) { crest(p.id, Paper.copy(alpha = .08f)) }
+                }
+                .clickable(onClickLabel = if (onTap != null) "Show hand" else "Show name") { if (onTap != null) onTap(p.id); asked = p.id }
+                .semantics { contentDescription = p.name; if (state != null) stateDescription = state }
+                .padding(horizontal = 6.dp, vertical = 7.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              val named = names || asked == p.id
+              Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (names) Text(p.name, Modifier.clearAndSetSemantics {}, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(Modifier.graphicsLayer { alpha = if (named && !names) 0f else 1f }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Crest(p.id, 24.dp)
+                  if (p.playing) HandCount(p, stage)
+                  else Text(if (p.out) "Out" else ordinal(p.place!!), Modifier.clearAndSetSemantics {}.heightIn(min = 30.dp).wrapContentHeight(), fontWeight = FontWeight.Black, maxLines = 1)
+                }
+              }
+              if (named && !names) Text(p.name, Modifier.clearAndSetSemantics {}, maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold, autoSize = ShrinkToFit)
+              if (p.id == seen) Canvas(Modifier.align(Alignment.TopStart).size(14.dp, 9.dp)) { eye(Paper) }
+              if (p.willSkip && p.playing) Canvas(Modifier.align(Alignment.TopEnd).size(13.dp)) {
+                val s = Stroke(size.width * .17f)
+                drawCircle(Paper, size.width / 2 - s.width / 2, style = s)
+                drawLine(Paper, Offset(size.width * .2f, size.height * .2f), Offset(size.width * .8f, size.height * .8f), s.width)
+              }
+            }
           }
         }
       }
     }
   }
+}
+
+private fun DrawScope.eye(ink: Color) {
+  val p = Path().apply { moveTo(0f, center.y); quadraticTo(center.x, -size.height * .6f, size.width, center.y); quadraticTo(center.x, size.height * 1.6f, 0f, center.y); close() }
+  drawPath(p, ink)
+  drawCircle(Ink, size.height * .3f, center)
 }
 
 /** The number hops when cards come or go. A single last card won't sit still. */
@@ -135,13 +190,13 @@ private fun HandCount(p: PlayerView, stage: Stage) {
   val sway = if (shown == 1) rememberInfiniteTransition(label = "last card").animateFloat(0f, 0f, infiniteRepeatable(keyframes {
     durationMillis = 1_800; 0f at 0; -13f at 120; 11f at 260; -8f at 400; 5f at 540; 0f at 700
   }), label = "sway") else null
-  Row(Modifier.padding(top = 4.dp).clearAndSetSemantics { contentDescription = if (p.handCount == 1) "1 card" else "${p.handCount} cards"; p.revealed?.let { stateDescription = "$it" } },
+  Row(Modifier.clearAndSetSemantics { contentDescription = if (p.handCount == 1) "1 card" else "${p.handCount} cards"; p.revealed?.let { stateDescription = "$it" } },
     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
     Box(Modifier.spot(stage, Spot.TileCard(p.id)).graphicsLayer { rotationZ = sway?.value ?: 0f; val s = 1f + .22f * abs(hop.value); scaleX = s; scaleY = s }) {
-      if (p.revealed != null) CardFace(p.revealed!!, 20.dp) else CardBack(20.dp)
+      if (p.revealed != null) CardFace(p.revealed!!, 21.dp) else CardBack(17.dp)
     }
     Text("$shown", Modifier.graphicsLayer { val s = 1f + .3f * abs(hop.value); scaleX = s; scaleY = s; translationY = -5.dp.toPx() * hop.value },
-      fontSize = 20.sp, fontWeight = FontWeight.Black, color = if (shown == 1) MaterialTheme.colorScheme.error else Paper)
+      fontSize = 20.sp, fontWeight = FontWeight.Black, color = if (shown == 1) Color(0xFFFFB3A6) else Paper)
   }
 }
 
@@ -170,7 +225,7 @@ internal fun TableCenter(v: GameView, stage: Stage, onDraw: (() -> Unit)?) = Box
       if (!tight) PendingDraw(table, stage, Modifier.align(Alignment.TopEnd).offset(12.dp, (-10).dp))
     }
     Box { if (!tight) MatchPills(table) }
-    Box { if (waiting != null) WaitingStack(waiting, stage, w, step) }
+    Box { if (waiting != null) WaitingStack(waiting, v.stack.takeIf { it.size == waiting.count }, stage, w, step) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
       if (tight) { PendingDraw(table, stage); MatchPills(table) }
     }
@@ -257,12 +312,12 @@ private fun Pile(v: GameView, stage: Stage, w: Dp) = Box(Modifier.size(w, w * 1.
   }
 }
 
-/** Face-down cards fanned behind the visible one, each shown once it has landed. */
+/** Face-down cards fanned behind the visible one, each shown once it has landed. Whoever only watches sees them [open]. */
 @Composable
-private fun WaitingStack(s: Waiting, stage: Stage, w: Dp, step: Dp) = Box(Modifier.size(w + step * (s.count - 1), w * 1.45f).spot(stage, Spot.Waiting)) {
+private fun WaitingStack(s: Waiting, open: List<Card>?, stage: Stage, w: Dp, step: Dp) = Box(Modifier.size(w + step * (s.count - 1), w * 1.45f).spot(stage, Spot.Waiting)) {
   repeat(s.count) { i ->
     Box(Modifier.offset(x = step * i).size(w, w * 1.45f).spot(stage, Spot.WaitingCard(i))) {
-      if (i < s.landed) if (i == s.count - 1) CardFace(s.top, w) else CardBack(w)
+      if (i < s.landed) if (i == s.count - 1) CardFace(s.top, w) else if (open != null) CardFace(open[i], w) else CardBack(w)
     }
   }
 }
@@ -313,37 +368,86 @@ private fun ColorPill(color: CardColor, modifier: Modifier = Modifier) =
     Text(color.label, color = color.onPaint, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
   }
 
-/** Shows the whole hand without scrolling, overlapping cards more as it grows. */
+/** How far the hand is spread, from 1 (all of it fits) to [MAX], and which part is in view. */
+@Stable
+internal class HandZoom {
+  var z by mutableFloatStateOf(1f)
+    private set
+  val scroll = ScrollState(0)
+  /** The point between the fingers: how far along the hand, and how far across the screen. */
+  internal var focus: Pair<Float, Float>? = null
+  internal var width = 1f
+
+  fun by(k: Float, x: Float) {
+    focus = (scroll.value + x) / width to x
+    z = (z * k).coerceIn(1f, MAX)
+  }
+  fun toggle() { focus = 0f to 0f; z = if (z > 1.05f) 1f else 1.8f }
+  companion object { const val MAX = 2.5f }
+}
+
+/** Shows the whole hand without scrolling, overlapping cards more as it grows. Two fingers spread it out. */
 @Composable
-internal fun HandArea(v: GameView, stage: Stage, picked: List<Int>, faded: Set<Int>, fresh: Set<Int>, next: Int?, onTap: (Card) -> Unit) {
-  val hand = sorted(v.hand.filterNot { stage.cards.awaits(it.id) })
-  BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 10.dp)) {
-    val rows = when { hand.size <= 8 -> 1; hand.size <= 24 -> 2; else -> 3 }
+internal fun HandArea(v: GameView, stage: Stage, cards: List<Card>, picked: List<Int>, faded: Set<Int>, fresh: Set<Int>, next: Int?, zoom: HandZoom, onTap: ((Card) -> Unit)?) {
+  val hand = sorted(cards.filterNot { stage.cards.awaits(it.id) })
+  val many = hand.size > 12
+  // A small hand has nothing to zoom.
+  val z = if (hand.size > 5) zoom.z else 1f
+  if (many || z > 1.05f) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Text(if (z > 1.05f) "${hand.size} cards. Swipe to see them all" else "${hand.size} cards. Spread two fingers to zoom", Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(if (z > 1.05f) "Fit all" else "Zoom in", Modifier.clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) { zoom.toggle() }.heightIn(min = 36.dp).wrapContentHeight().padding(horizontal = 10.dp),
+      color = Paper, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+  }
+  BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 10.dp).pointerInput(Unit) {
+    awaitEachGesture {
+      awaitFirstDown(false, PointerEventPass.Initial)
+      do {
+        val e = awaitPointerEvent(PointerEventPass.Initial)
+        if (e.changes.count { it.pressed } > 1) {
+          zoom.by(e.calculateZoom(), e.calculateCentroid().x)
+          // Neither a tap on a card nor a swipe.
+          e.changes.forEach { it.consume() }
+        }
+      } while (e.changes.any { it.pressed })
+    }
+  }) {
+    val near = ((z - 1) / (HandZoom.MAX - 1)).coerceIn(0f, 1f)
+    val open = z > 1.05f
+    val rows = if (open) (if (hand.size > 24) 2 else 1) else when { hand.size <= 8 -> 1; hand.size <= 24 -> 2; else -> 3 }
     val perRow = ceil(hand.size / rows.toFloat()).toInt().coerceAtLeast(1)
-    val w: Dp = (maxWidth / 5.6f).coerceAtMost(76.dp) * if (rows == 3) .8f else 1f
-    val step = if (perRow == 1) w else minOf(w + 6.dp, (maxWidth - w) / (perRow - 1))
+    val w: Dp = (maxWidth / 5.6f).coerceAtMost(76.dp) * if (rows == 3) .8f else 1f + .35f * near
+    val step = if (perRow == 1) w else if (open) maxOf(w * .42f + (w * .58f + 6.dp) * near, minOf(w + 6.dp, (maxWidth - w) / (perRow - 1))) else minOf(w + 6.dp, (maxWidth - w) / (perRow - 1))
     // Later rows cover the bottom of earlier ones; the rank stays visible.
     val rowStep = w * .95f
-    val full = maxWidth
+    val full = maxOf(maxWidth, w + step * (perRow - 1))
+    val density = LocalDensity.current
+    LaunchedEffect(full) {
+      zoom.width = with(density) { full.toPx() }
+      // Once there is room to scroll, bring what was between the fingers back there.
+      zoom.focus?.let { (part, x) -> withFrameNanos {}; zoom.scroll.scrollTo((part * zoom.width - x).roundToInt()) }
+      zoom.focus = null
+    }
     // A new row pushes the rest of the screen up gently.
     val tall = animateDpAsState(LIFT + w * 1.45f + rowStep * (rows - 1), spring(1f, 500f), label = "rows")
-    Box(Modifier.fillMaxWidth().spot(stage, Spot.Hand).layout { m, c ->
-      val h = tall.value.roundToPx()
-      val p = m.measure(c.copy(minHeight = h, maxHeight = h))
-      layout(p.width, h) { p.place(0, 0) }
-    }) {
-      hand.chunked(perRow).forEachIndexed { r, line ->
-        val indent = (full - (w + step * (line.size - 1))) / 2
-        line.forEachIndexed { i, card ->
-          key(card.id) {
-            val order = picked.indexOf(card.id)
-            val tag = when {
-              order >= 0 && picked.size > 1 -> if (order == picked.lastIndex) "Top" else "${order + 1}"
-              card.id == next -> "Tap"
-              card.id in fresh -> "New"
-              else -> null
+    Box(Modifier.fillMaxWidth().spot(stage, Spot.Hand).horizontalScroll(zoom.scroll, enabled = open)) {
+      Box(Modifier.width(full).layout { m, c ->
+        val h = tall.value.roundToPx()
+        val p = m.measure(c.copy(minHeight = h, maxHeight = h))
+        layout(p.width, h) { p.place(0, 0) }
+      }) {
+        hand.chunked(perRow).forEachIndexed { r, line ->
+          val indent = (full - (w + step * (line.size - 1))) / 2
+          line.forEachIndexed { i, card ->
+            key(card.id) {
+              val order = picked.indexOf(card.id)
+              val tag = when {
+                order >= 0 && picked.size > 1 -> if (order == picked.lastIndex) "Top" else "${order + 1}"
+                card.id == next -> "Tap"
+                card.id in fresh -> "New"
+                else -> null
+              }
+              HandCard(card, w, indent + step * i, rowStep * r, stage, order >= 0, card.id in faded, card.id == next, tag, onTap?.let { { it(card) } })
             }
-            HandCard(card, w, indent + step * i, rowStep * r, stage, order >= 0, card.id in faded, card.id == next, tag) { onTap(card) }
           }
         }
       }
@@ -355,7 +459,7 @@ internal fun HandArea(v: GameView, stage: Stage, picked: List<Int>, faded: Set<I
 private val LIFT = 16.dp
 
 @Composable
-private fun HandCard(card: Card, w: Dp, x: Dp, y: Dp, stage: Stage, picked: Boolean, faded: Boolean, asked: Boolean, tag: String?, onTap: () -> Unit) {
+private fun HandCard(card: Card, w: Dp, x: Dp, y: Dp, stage: Stage, picked: Boolean, faded: Boolean, asked: Boolean, tag: String?, onTap: (() -> Unit)?) {
   val slot = with(LocalDensity.current) { IntOffset(x.roundToPx(), y.roundToPx()) }
   val at = remember { Animatable(slot, IntOffset.VectorConverter) }
   LaunchedEffect(slot) { if (at.targetValue != slot) at.animateTo(slot, spring(.8f, 380f, IntOffset.VisibilityThreshold)) }
@@ -375,7 +479,7 @@ private fun HandCard(card: Card, w: Dp, x: Dp, y: Dp, stage: Stage, picked: Bool
       translationY = 3.dp.toPx() * back.value
       alpha = if (stage.cards.hides(card.id) && !picked) 0f else 1f
     }
-    .toggleable(picked, touch, null, role = Role.Checkbox) { onTap() }) {
+    .then(if (onTap != null) Modifier.toggleable(picked, touch, null, role = Role.Checkbox) { onTap() } else Modifier)) {
     CardFace(card, w)
     Box(Modifier.matchParentSize().drawBehind { if (back.value > 0f) drawRoundRect(Ink, cornerRadius = CornerRadius(size.width * .14f), alpha = .5f * back.value) })
     if (asked) Box(Modifier.matchParentSize().border(4.dp, Vermilion, round))

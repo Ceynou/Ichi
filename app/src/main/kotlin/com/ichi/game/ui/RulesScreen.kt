@@ -1,5 +1,6 @@
 package com.ichi.game.ui
 
+import com.ichi.game.Preset
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -75,25 +76,33 @@ import androidx.compose.ui.unit.dp
 import com.ichi.core.*
 import java.util.UUID
 
+/** The rule sets saved on this phone, and what can be done with them. [current] is the one in use, maybe changed since. */
+class Shelf(val saved: List<Preset> = emptyList(), val current: String? = null, val use: (String?) -> Unit = {}, val save: (String) -> Unit = {}, val rename: (String, String) -> Unit = { _, _ -> }, val delete: (String) -> Unit = {})
+
 @Composable
-fun RulesScreen(config: GameConfig, onChange: (GameConfig) -> Unit, onBack: () -> Unit) {
+fun RulesScreen(config: GameConfig, onChange: (GameConfig) -> Unit, onBack: () -> Unit, shelf: Shelf = Shelf()) {
+  var checking by remember { mutableStateOf(false) }
+  var checked by remember { mutableStateOf<Checked?>(null) }
   var json by remember { mutableStateOf(false) }
-  var editing by remember { mutableStateOf<PassiveEffect?>(null) }
+  var editing by remember { mutableStateOf<FieldEffect?>(null) }
   var combo by remember { mutableStateOf<ComboRule?>(null) }
   var replacingAll by remember { mutableStateOf(false) }
   val scroll = rememberScrollState()
   // Remembers which sections are open while another page is on top.
   val list = rememberSaveableStateHolder()
-  Changing(if (json) 1 else if (editing != null) 2 else if (combo != null) 3 else 0, { _, page -> Slide(if (page > 0) 1 else -1) }) { page ->
+  Changing(if (json) 1 else if (editing != null) 2 else if (combo != null) 3 else if (checking) 4 else 0, { _, page -> Slide(if (page > 0) 1 else -1) }) { page ->
     when (page) {
       1 -> JsonPage(config, { json = false }) { onChange(it); json = false }
-      2 -> CompositionLocalProvider(LocalPalette provides config.deck.palette) { EffectEditor(remember { editing!! }, { editing = null }) { onChange(config.withEffect(it)); editing = null } }
-      3 -> ComboEditor(remember { combo!! }, config.modules.passiveEffects, { combo = null }, { onChange(config.withCombo(it)); combo = null }, config.deck)
+      2 -> CompositionLocalProvider(LocalPalette provides config.deck.palette) { EffectEditor(remember { editing!! }, config.modules.fieldEffects.catalogue, { editing = null }) { onChange(config.withEffect(it)); editing = null } }
+      3 -> ComboEditor(remember { combo!! }, config.modules.fieldEffects, { combo = null }, { onChange(config.withCombo(it)); combo = null }, config.deck)
+      4 -> BalanceScreen(config, checked, { checked = it }, { checking = false })
       else -> list.SaveableStateProvider("rules") {
         Page {
           Header("Rules", onBack, "Done") { TextButton({ json = true }) { Text("JSON") } }
           Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            RuleSetPicker(config, onChange)
+            RuleSetPicker(config, onChange, shelf)
+            TuningDials(config, onChange)
+            SecondButton(checked?.takeIf { it.config == config }?.let { "Balance: ${it.findings.fairness} of 100" } ?: "Check the balance with bots", { checking = true })
             RulesEditor(config, onChange, { combo = it }) { editing = it }
             TextButton({ replacingAll = true }, Modifier.align(Alignment.CenterHorizontally).padding(bottom = 24.dp)) { Text("Reset all rules") }
           }
@@ -105,20 +114,47 @@ fun RulesScreen(config: GameConfig, onChange: (GameConfig) -> Unit, onBack: () -
     confirmButton = { TextButton({ replacingAll = false; onChange(GameConfig()) }) { Text("Reset") } }, dismissButton = { TextButton({ replacingAll = false }) { Text("Cancel") } })
 }
 
+private enum class Naming { SAVE, CLONE, RENAME }
+
+/** Built-in and saved rule sets in one row, and what can be done with the chosen one. */
 @Composable
-private fun RuleSetPicker(config: GameConfig, onChange: (GameConfig) -> Unit) {
-  val current = RuleSet.of(config)
-  var replacing by remember { mutableStateOf<RuleSet?>(null) }
-  Section("Start from") {
-    Choices(RuleSet.entries, RuleSet.entries.indexOf(current), { it.title }, true) { set -> if (current == null) replacing = set else onChange(set.applyTo(config)) }
-    Changing(current, { _, _ -> Fade }, Modifier.animateContentSize(tween(280, easing = Landing)), Alignment.TopStart) {
-      Text(it?.summary ?: "You've changed the rules, so these are your own.", Modifier.fillMaxWidth(), color = Muted, style = MaterialTheme.typography.bodyMedium)
+private fun RuleSetPicker(config: GameConfig, onChange: (GameConfig) -> Unit, shelf: Shelf) {
+  val mine = shelf.saved.firstOrNull { it.name == shelf.current }
+  val builtIn = if (mine == null) RuleSet.of(config) else null
+  val changed = mine != null && mine.config != config
+  val titles = RuleSet.entries.map { it.title } + shelf.saved.map { it.name }
+  val chosen = if (mine != null) RuleSet.entries.size + shelf.saved.indexOf(mine) else RuleSet.entries.indexOf(builtIn)
+  var replacing by remember { mutableStateOf<Int?>(null) }
+  var naming by remember { mutableStateOf<Naming?>(null) }
+  var deleting by remember { mutableStateOf(false) }
+  fun choose(i: Int) {
+    if (i < RuleSet.entries.size) { shelf.use(null); onChange(RuleSet.entries[i].applyTo(config)) } else shelf.use(shelf.saved[i - RuleSet.entries.size].name)
+  }
+  Section("Rule set") {
+    Choices(titles.indices.toList(), chosen, { titles[it] }, true) { i -> if (i == chosen && !changed) {} else if (changed || mine == null && builtIn == null) replacing = i else choose(i) }
+    Changing(when { changed -> "You've changed ${mine.name}."; mine != null -> "Your own rule set."; else -> builtIn?.summary ?: "You've changed the rules, so these are your own." },
+      { _, _ -> Fade }, Modifier.animateContentSize(tween(280, easing = Landing)), Alignment.TopStart) { Text(it, Modifier.fillMaxWidth(), color = Muted, style = MaterialTheme.typography.bodyMedium) }
+    FlowRow {
+      if (changed) TextButton({ shelf.save(mine.name) }) { Text("Save changes") }
+      if (changed || mine == null && builtIn == null) TextButton({ naming = Naming.SAVE }) { Text("Save as new") }
+      else TextButton({ naming = Naming.CLONE }) { Text("Clone") }
+      if (mine != null) { TextButton({ naming = Naming.RENAME }) { Text("Rename") }; TextButton({ deleting = true }) { Text("Delete") } }
     }
   }
-  replacing?.let { set ->
-    AlertDialog({ replacing = null }, title = { Text("Switch to ${set.title}?") }, text = { Text("This replaces your changes. Effects and combos you made stay.") },
-      confirmButton = { TextButton({ replacing = null; onChange(set.applyTo(config)) }) { Text("Switch") } }, dismissButton = { TextButton({ replacing = null }) { Text("Cancel") } })
+  replacing?.let { i ->
+    AlertDialog({ replacing = null }, title = { Text("Switch to ${titles[i]}?") }, text = { Text(if (i < RuleSet.entries.size) "This replaces your changes. Effects and combos you made stay." else "This replaces your changes. Save them first if you want to keep them.") },
+      confirmButton = { TextButton({ replacing = null; choose(i) }) { Text("Switch") } }, dismissButton = { TextButton({ replacing = null }) { Text("Cancel") } })
   }
+  naming?.let { why ->
+    var name by remember { mutableStateOf(when (why) { Naming.SAVE -> ""; Naming.CLONE -> "${titles[chosen]} copy".take(24); Naming.RENAME -> mine!!.name }) }
+    val taken = name.trim() in titles && !(why == Naming.RENAME && name.trim() == mine?.name)
+    AlertDialog({ naming = null }, title = { Text(when (why) { Naming.SAVE -> "Save rule set"; Naming.CLONE -> "Clone ${titles[chosen]}"; Naming.RENAME -> "Rename" }) },
+      text = { OutlinedTextField(name, { name = it.take(24) }, label = { Text("Name") }, singleLine = true, isError = taken, supportingText = if (taken) ({ Text("That name is taken") }) else null) },
+      confirmButton = { TextButton({ naming = null; if (why == Naming.RENAME) shelf.rename(mine!!.name, name) else shelf.save(name) }, enabled = name.isNotBlank() && !taken) { Text("Save") } },
+      dismissButton = { TextButton({ naming = null }) { Text("Cancel") } })
+  }
+  if (deleting && mine != null) AlertDialog({ deleting = false }, title = { Text("Delete ${mine.name}?") }, text = { Text("The rules stay as they are until you change them.") },
+    confirmButton = { TextButton({ deleting = false; shelf.delete(mine.name) }) { Text("Delete") } }, dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } })
 }
 
 private fun GameConfig.withCombo(r: ComboRule): GameConfig {
@@ -126,12 +162,12 @@ private fun GameConfig.withCombo(r: ComboRule): GameConfig {
   return copy(modules = modules.copy(customCombos = if (all.any { it.id == r.id }) all.map { if (it.id == r.id) r else it } else all + r))
 }
 
-/** Replaces the effect with the same ID, or adds a new one to the terrains that can appear. */
-private fun GameConfig.withEffect(e: PassiveEffect): GameConfig {
-  val p = modules.passiveEffects
-  val next = if (p.customPassives.any { it.id == e.id }) p.copy(customPassives = p.customPassives.map { if (it.id == e.id) e else it })
-  else p.copy(customPassives = p.customPassives + e, terrainPool = if (p.find(e.id) == null) p.terrainPool + e.id else p.terrainPool)
-  return copy(modules = modules.copy(passiveEffects = next))
+/** Replaces the effect with the same ID, or adds a new one to those that can appear. */
+private fun GameConfig.withEffect(e: FieldEffect): GameConfig {
+  val p = modules.fieldEffects
+  val next = if (p.custom.any { it.id == e.id }) p.copy(custom = p.custom.map { if (it.id == e.id) e else it })
+  else p.copy(custom = p.custom + e, pool = if (p.find(e.id) == null) p.pool + e.id else p.pool)
+  return copy(modules = modules.copy(fieldEffects = next))
 }
 
 @Composable
@@ -197,7 +233,7 @@ private val StraightPunishment.text get() = when (this) {
 }
 
 @Composable
-private fun RulesEditor(c: GameConfig, set: ((GameConfig) -> Unit)?, onCombo: (ComboRule) -> Unit, onEdit: (PassiveEffect) -> Unit) {
+private fun RulesEditor(c: GameConfig, set: ((GameConfig) -> Unit)?, onCombo: (ComboRule) -> Unit, onEdit: (FieldEffect) -> Unit) {
   val m = c.modules
   fun modules(f: Modules) { set?.invoke(c.copy(modules = f)) }
   val on = set != null
@@ -209,6 +245,9 @@ private fun RulesEditor(c: GameConfig, set: ((GameConfig) -> Unit)?, onCombo: (C
     Toggle("Stack draw cards", "Answer +2 and +4 with your own", b.drawStacking, on) { up(b.copy(drawStacking = it)) }
     Unfolding(b.drawStacking) { Toggle("+2 can answer +4", null, b.draw2OnDraw4, on) { up(b.copy(draw2OnDraw4 = it)) } }
     Toggle("Drawing the stack ends the turn", null, b.drawSkipsTurn, on) { up(b.copy(drawSkipsTurn = it)) }
+    Stepper("Cards you draw", b.drawCount, 1..5, on) { up(b.copy(drawCount = it)) }
+    Toggle("Play on after someone is done", "Until only one player still has cards", b.playOn, on) { up(b.copy(playOn = it)) }
+    Unfolding(b.playOn || c.elimination.enabled) { Toggle("Whoever is done sees all hands", null, b.spectatorsSeeHands, on) { up(b.copy(spectatorsSeeHands = it)) } }
     Options("After drawing, you may play", PlayAfterDraw.entries, b.playAfterDraw, { it.text }, on) { up(b.copy(playAfterDraw = it)) }
     Stepper("Extra draw for contesting a real draw stack", b.contestorPoolBonus, 0..10, on) { up(b.copy(contestorPoolBonus = it)) }
     Stepper("Caught draw bluff multiplier", b.punishmentMultiplierOnStack, 1..5, on, "×") { up(b.copy(punishmentMultiplierOnStack = it)) }
@@ -225,6 +264,22 @@ private fun RulesEditor(c: GameConfig, set: ((GameConfig) -> Unit)?, onCombo: (C
     ExtraCard(Rank.DROP, "Discard one more card", d.drop, on) { up(d.copy(drop = it)) }
     ExtraCard(Rank.RAIN, "Everyone else draws 1", d.rain, on) { up(d.copy(rain = it)) }
     ExtraCard(Rank.SWAP, "Swap hands with someone", d.swap, on) { up(d.copy(swap = it)) }
+    Unfolding(d.swap > 0) { Stepper("Your hand may be bigger by", c.baseRules.swapMaxGap, 0..30, on, zero = "Any") { set?.invoke(c.copy(baseRules = c.baseRules.copy(swapMaxGap = it))) } }
+  }
+  Fold("Too many cards", if (c.elimination.enabled) "More than ${c.elimination.maxHand} cards and you're out" else "Off. Can put players out") {
+    val e = c.elimination
+    fun up(n: Elimination) { set?.invoke(c.copy(elimination = n)) }
+    Toggle("Too many cards put you out", null, e.enabled, on) { up(e.copy(enabled = it)) }
+    Unfolding(e.enabled) {
+      Stepper("Most cards in hand", e.maxHand, 10..60, on) { up(e.copy(maxHand = it)) }
+      Options("With more than that", TooMany.entries, e.tooMany, { when (it) { TooMany.OUT -> "Out, cards go under the pile"; TooMany.GIVE_ACTIONS -> "Out, others get the action cards"; TooMany.RETURN_ACTIONS -> "Return action cards, lose a turn" } }, on) { up(e.copy(tooMany = it)) }
+      if (e.tooMany == TooMany.RETURN_ACTIONS) Text("Whoever still has too many cards after that is out.", color = Muted, style = MaterialTheme.typography.bodySmall)
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        CardFace(Card(0, null, Rank.TOTEM), 34.dp)
+        Column(Modifier.weight(1f).padding(start = 12.dp)) { Toggle("Totem", "One card in the deck. It saves its holder once, but whoever is seen with it is out", c.deck.totem, on) { set?.invoke(c.copy(deck = c.deck.copy(totem = it))) } }
+      }
+      Unfolding(c.deck.totem) { Stepper("Cards the Totem leaves you", e.totemKeeps, 3..e.maxHand, on) { up(e.copy(totemKeeps = it)) } }
+    }
   }
   Fold("Stacks and contests", "Bluffing and what it costs") {
     val s = m.stackBluffing
@@ -237,6 +292,7 @@ private fun RulesEditor(c: GameConfig, set: ((GameConfig) -> Unit)?, onCombo: (C
       Options("Reward for catching a bluff", CatchReward.entries, s.catchReward, { it.text }, on) { up(s.copy(catchReward = it)) }
       Options("When a bluffer is caught", ReturnMode.entries, s.returnMode, { it.text }, on) { up(s.copy(returnMode = it)) }
       Unfolding(s.returnMode == ReturnMode.ACTION_STAYS || s.returnMode == ReturnMode.ACTION_STAYS_BUT_DRAW) { Toggle("Action cards left behind take effect", null, s.caughtActionsTakeEffect, on) { up(s.copy(caughtActionsTakeEffect = it)) } }
+      Stepper("Everything a caught bluffer draws", s.bluffPenaltyPercent, 25..400, on, "%", 25) { up(s.copy(bluffPenaltyPercent = it)) }
       Stepper("Caught bluffer draws at least", s.minCheaterDraw, 0..10, on) { up(s.copy(minCheaterDraw = it)) }
       Options("Wrong contest costs", ContestPenalty.entries, s.contestPenaltyMode, { it.text }, on) { up(s.copy(contestPenaltyMode = it)) }
       Unfolding(s.contestPenaltyMode != ContestPenalty.STACK_SIZE) { Stepper("Fixed contest draw", s.fixedContestDraw, 0..20, on) { up(s.copy(fixedContestDraw = it)) } }
@@ -253,7 +309,7 @@ private fun RulesEditor(c: GameConfig, set: ((GameConfig) -> Unit)?, onCombo: (C
     fun up(n: List<ComboRule>) = modules(m.copy(customCombos = n))
     m.customCombos.forEach { r ->
       Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-        ComboSummary(r, m.passiveEffects, c.deck)
+        ComboSummary(r, m.fieldEffects, c.deck)
         Row(verticalAlignment = Alignment.CenterVertically) {
           Box(Modifier.weight(1f)) { Chip("In the game", r.enabled, on) { up(m.customCombos.map { if (it.id == r.id) r.copy(enabled = !r.enabled) else it }) } }
           if (on) TextButton({ onCombo(r) }) { Text("Edit") }
@@ -350,33 +406,33 @@ private fun RulesEditor(c: GameConfig, set: ((GameConfig) -> Unit)?, onCombo: (C
     }
   }
   Fold("Field effects", "Rules that come and go. Make your own") {
-    val p = m.passiveEffects
-    fun up(n: PassiveEffects) = modules(m.copy(passiveEffects = n))
+    val p = m.fieldEffects
+    fun up(n: FieldEffects) = modules(m.copy(fieldEffects = n))
     Toggle("Field effects", null, p.enabled, on) { up(p.copy(enabled = it)) }
     Unfolding(p.enabled) {
-      Stepper("Terrains at once", p.maxActiveTerrains, 1..4, on) { up(p.copy(maxActiveTerrains = it)) }
-      Toggle("Effects can overlap", null, p.allowStackingPassives, on) { up(p.copy(allowStackingPassives = it)) }
-      Toggle("Big hands change the terrain", "Jackpot, shapes and four of a kind", p.comboActivatesTerrain, on) { up(p.copy(comboActivatesTerrain = it)) }
-      Stepper("New terrain every", p.rotateEveryTurns, 0..100, on, " turns", 2, "Never") { up(p.copy(rotateEveryTurns = it)) }
+      Stepper("Main effects at once", p.maxActive, 1..4, on) { up(p.copy(maxActive = it)) }
+      Toggle("Side effects can join in", "Those that take no slot", p.allowStacking, on) { up(p.copy(allowStacking = it)) }
+      Toggle("Big hands bring a new effect", "Jackpot, shapes and four of a kind", p.comboBringsEffect, on) { up(p.copy(comboBringsEffect = it)) }
+      Stepper("New effect every", p.rotateEveryTurns, 0..100, on, " turns", 2, "Never") { up(p.copy(rotateEveryTurns = it)) }
       p.catalogue.forEach { e ->
-        val custom = p.customPassives.any { it.id == e.id }
+        val custom = p.custom.any { it.id == e.id }
         Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Text(e.name, Modifier.weight(1f), fontWeight = FontWeight.Bold)
             if (on) TextButton({ onEdit(e) }) { Text("Edit") }
-            if (custom && on && Presets.all.any { it.id == e.id }) TextButton({ up(p.copy(customPassives = p.customPassives.filter { it.id != e.id })) }) { Text("Restore") }
+            if (custom && on && Presets.all.any { it.id == e.id }) TextButton({ up(p.copy(custom = p.custom.filter { it.id != e.id })) }) { Text("Restore") }
             else if (custom && on) {
-              TextButton({ up(p.copy(customPassives = p.customPassives.filter { it.id != e.id }, activePassives = p.activePassives - e.id, terrainPool = p.terrainPool - e.id)) }) { Text("Delete") }
+              TextButton({ up(p.copy(custom = p.custom.filter { it.id != e.id }, active = p.active - e.id, pool = p.pool - e.id)) }) { Text("Delete") }
             }
           }
           Text(e.description, color = Muted, style = MaterialTheme.typography.bodyMedium)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip("From the start", e.id in p.activePassives, on) { up(p.copy(activePassives = p.activePassives.flip(e.id))) }
-            Chip("Can appear", e.id in p.terrainPool, on) { up(p.copy(terrainPool = p.terrainPool.flip(e.id))) }
+            Chip("From the start", e.id in p.active, on) { up(p.copy(active = p.active.flip(e.id))) }
+            Chip("Can appear", e.id in p.pool, on) { up(p.copy(pool = p.pool.flip(e.id))) }
           }
         }
       }
-      if (on) TextButton({ onEdit(PassiveEffect("custom_${UUID.randomUUID().toString().take(8)}", "", triggerHook = Hook.ON_CARD_PLAYED, effect = EffectSpec(), duration = EffectDuration(DurationMode.TURNS, 6))) }) { Text("Create your own effect") }
+      if (on) TextButton({ onEdit(FieldEffect("custom_${UUID.randomUUID().toString().take(8)}", "", triggerHook = Hook.ON_CARD_PLAYED, effect = EffectSpec(), duration = EffectDuration(DurationMode.TURNS, 6))) }) { Text("Create your own effect") }
     }
   }
 }
@@ -387,7 +443,7 @@ private fun List<String>.flip(id: String) = if (id in this) this - id else this 
 private val noExtraTurn = setOf(Hook.ON_TURN_START, Hook.ON_WRONG_CONTEST)
 
 /** Plain-language summary, also stored as the effect's description. */
-fun describeEffect(e: PassiveEffect): String {
+fun describeEffect(e: FieldEffect): String {
   val parts = mutableListOf<String>()
   e.effect?.takeIf { e.triggerHook != Hook.NONE }?.let { s ->
     val card = listOfNotNull(e.condition.cardColor?.name?.lowercase(), when (e.condition.cardKind) { CardKind.ANY -> null; CardKind.NUMBER -> "number"; CardKind.ACTION -> "action" }, "card").joinToString(" ")
@@ -407,6 +463,9 @@ fun describeEffect(e: PassiveEffect): String {
   if (o.onlyNextPlayerContests) parts += "Only the next player may contest."
   if (o.pairedColors) parts += "Red matches Blue, Green matches Yellow."
   if (o.swappedColors) parts += "Red goes only on Blue, Green only on Yellow, and the other way round."
+  if (o.bluffMultiplier > 1) parts += "Caught bluffers draw ${if (o.bluffMultiplier == 2) "twice" else "${o.bluffMultiplier} times"} as many cards."
+  if (o.turnTimePercent != 100) parts += "Turns last ${when (o.turnTimePercent) { 50 -> "half"; 200 -> "twice"; else -> "${o.turnTimePercent}% of" }} the usual time."
+  o.maxStack?.let { parts += if (it == 1) "No stacks." else "Stacks hold $it cards at most." }
   if (o.ichiDisabled) parts += "Nobody can call Ichi."
   if (o.skipGrantsBonusTurn) parts += "Skip gives a bonus turn."
   if (o.revealHighestDigit) parts += "Highest number cards are shown."
@@ -415,7 +474,7 @@ fun describeEffect(e: PassiveEffect): String {
 }
 
 @Composable
-fun EffectEditor(start: PassiveEffect, onClose: () -> Unit, onSave: (PassiveEffect) -> Unit) {
+fun EffectEditor(start: FieldEffect, others: List<FieldEffect> = Presets.all, onClose: () -> Unit, onSave: (FieldEffect) -> Unit) {
   BackHandler(onBack = onClose)
   var e by remember { mutableStateOf(start) }
   val summary = describeEffect(e)
@@ -450,6 +509,9 @@ fun EffectEditor(start: PassiveEffect, onClose: () -> Unit, onSave: (PassiveEffe
         Toggle("Only the next player contests", null, o.onlyNextPlayerContests, true) { up(o.copy(onlyNextPlayerContests = it)) }
         Toggle("Paired colors", null, o.pairedColors, true) { up(o.copy(pairedColors = it)) }
         Toggle("Swapped colors", null, o.swappedColors, true) { up(o.copy(swappedColors = it)) }
+        Stepper("Caught bluffers draw", o.bluffMultiplier, 1..5, true, "×") { up(o.copy(bluffMultiplier = it)) }
+        Options("Time for a turn", listOf(50, 100, 200), o.turnTimePercent, { when (it) { 50 -> "Half"; 100 -> "As usual"; else -> "Double" } }, true) { up(o.copy(turnTimePercent = it)) }
+        Stepper("Largest stack", o.maxStack ?: 0, 0..10, true, zero = "As usual") { up(o.copy(maxStack = it.takeIf { n -> n > 0 })) }
         Toggle("No Ichi calls", null, o.ichiDisabled, true) { up(o.copy(ichiDisabled = it)) }
         Toggle("Skip gives a bonus turn", null, o.skipGrantsBonusTurn, true) { up(o.copy(skipGrantsBonusTurn = it)) }
         Toggle("Show highest number card", null, o.revealHighestDigit, true) { up(o.copy(revealHighestDigit = it)) }
@@ -460,9 +522,10 @@ fun EffectEditor(start: PassiveEffect, onClose: () -> Unit, onSave: (PassiveEffe
         }
       }
       Section("Field") {
-        Toggle("Uses a terrain slot", null, e.type == PassiveType.TERRAIN, true) { e = e.copy(type = if (it) PassiveType.TERRAIN else PassiveType.PASSIVE) }
+        Toggle("Main effect", "Replaces another one. Off: a side effect that joins in", e.type == FieldType.MAIN, true) { e = e.copy(type = if (it) FieldType.MAIN else FieldType.SIDE) }
         val turns = if (e.duration.mode == DurationMode.TURNS) e.duration.value else 0
         Stepper("Lasts", turns, 0..99, true, " turns", zero = "Until replaced") { e = e.copy(duration = if (it == 0) EffectDuration() else EffectDuration(DurationMode.TURNS, it)) }
+        Unfolding(turns > 0) { Options("Then comes", listOf<FieldEffect?>(null) + others.filter { it.id != e.id }, others.firstOrNull { it.id == e.followedBy }, { it?.name ?: "Nothing" }, true) { e = e.copy(followedBy = it?.id) } }
       }
     }
   }

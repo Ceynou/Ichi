@@ -221,6 +221,9 @@ internal class CardMotion(private val stage: Stage) {
           gone.clear()
           act { swappedWithMe(other, out, mine) }.also { a -> a.expect(mine); out.forEach { hold(a, it) } }
         } else act { swapped(w) }
+        is What.Out -> act { thrown(w.player, w.cards, Spot.Pile) }
+        is What.Saved -> act { thrown(w.player, w.lost, if (w.totem) Spot.Pile else Spot.Deck); deck = 0 }
+        is What.Inherited -> { val cards = if (w.player == v.you) came.next(w.count) else List(w.count) { null }; act { handed(w, cards) }.also { it.expect(cards) } }
         What.Reshuffled -> act { reshuffled() }
         else -> act()
       }
@@ -238,6 +241,9 @@ internal class CardMotion(private val stage: Stage) {
         is What.Drew -> { owe(w.player, -w.count); a.deck = w.count; deck += w.count }
         is What.Took -> { owe(w.player, -1); a.deck = 1; deck++ }
         is What.Swapped -> { val d = (held[w.b] ?: 0) - (held[w.a] ?: 0); owe(w.a, d); owe(w.b, -d) }
+        is What.Out -> owe(w.player, w.cards)
+        is What.Saved -> { owe(w.player, w.lost); if (!w.totem) { a.deck = -w.lost; deck -= w.lost } }
+        is What.Inherited -> owe(w.player, -w.count)
         What.Reshuffled -> { a.deck = -deck; deck = 0 }
         else -> {}
       }
@@ -382,6 +388,21 @@ internal class CardMotion(private val stage: Stage) {
     deck--
     if (brings(c)) fly(Flight(c, Spot.Deck, if (player != view?.you) Spot.TileCard(player) else if (c != null) Spot.HandCard(c.id) else Spot.Hand, false, c != null))
     pay(player, 1)
+    if (c != null) arriving.remove(c.id)
+  }
+
+  /** Many cards leave a player at once. A few stand for all of them. */
+  private suspend fun Act.thrown(player: Int, count: Int, to: Spot) {
+    val n = minOf(count, 7)
+    val from = if (player == view?.you) Spot.Hand else Spot.TileCard(player)
+    each(n, 45) { i -> pay(player, if (i == n - 1) -(seats[player] ?: 0) else -count / n); fly(Flight(null, from, to, false, false, swing = .3f)) }
+  }
+
+  private suspend fun Act.handed(w: What.Inherited, cards: List<Card?>) = each(cards.size, DRAW_GAP) { i ->
+    val c = cards[i]
+    val from = if (w.from == view?.you) Spot.Hand else Spot.TileCard(w.from)
+    if (brings(c)) fly(Flight(c, from, if (w.player != view?.you) Spot.TileCard(w.player) else if (c != null) Spot.HandCard(c.id) else Spot.Hand, false, c != null))
+    pay(w.player, 1)
     if (c != null) arriving.remove(c.id)
   }
 

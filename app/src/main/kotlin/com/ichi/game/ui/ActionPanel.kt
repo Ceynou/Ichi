@@ -1,5 +1,8 @@
 package com.ichi.game.ui
 
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -113,7 +116,7 @@ internal fun TimerBar(clock: Clock) = Box(Modifier.fillMaxWidth().padding(horizo
 /** The last things that happened, or [problem] in place of the newest. New lines push the others up.
  *  If [short], there is only room for the newest. If [covered] by the cards on the table, it is only read out. */
 @Composable
-internal fun LogLines(log: List<LogEntry>, reveal: Reveal?, problem: String?, refusals: Int, short: Boolean, covered: Boolean) {
+internal fun LogLines(log: List<LogEntry>, players: List<PlayerView>, reveal: Reveal?, problem: String?, refusals: Int, short: Boolean, covered: Boolean) {
   // The log must not give away a contest before its cards are turned over.
   var told by remember { mutableStateOf(log) }
   /** How many lines came in together; they all move that far, so none passes another. */
@@ -139,13 +142,39 @@ internal fun LogLines(log: List<LogEntry>, reveal: Reveal?, problem: String?, re
         val color by animateColorAsState(if (failed) MaterialTheme.colorScheme.error else if (slot == 0) Paper else Muted, tween(260), label = "log")
         // The fourth line is only there to leave.
         val gone = slot == 3 || line * (slot + 1) > room + 4.dp
-        Text(if (failed) problem else entry.text, (if (gone) Modifier.clearAndSetSemantics {} else if (slot == 0) Modifier.refuses(refusals) else Modifier).graphicsLayer {
+        Text(if (failed) AnnotatedString(problem) else named(entry.text, players), (if (gone) Modifier.clearAndSetSemantics {} else if (slot == 0) Modifier.refuses(refusals) else Modifier).graphicsLayer {
           translationY = -y.value * line.toPx()
           alpha = (if (gone) 3 - y.value else 1 + y.value).coerceIn(0f, 1f)
         }, color = color, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
       }
     }
     if (told.isEmpty() && problem != null) Text(problem, Modifier.refuses(refusals), color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+  }
+}
+
+/** Names in the color of their player's box, which shows no name itself. */
+private fun named(text: String, players: List<PlayerView>) = buildAnnotatedString {
+  append(text)
+  players.forEach { p ->
+    if (p.name.isNotBlank()) Regex("(?<![\\p{L}\\d])" + Regex.escape(p.name) + "(?![\\p{L}\\d])").findAll(text).forEach { addStyle(SpanStyle(banner(p.id).bright, fontWeight = FontWeight.Bold), it.range.first, it.range.last + 1) }
+  }
+}
+
+/** For someone who is done or out while the others play on. */
+@Composable
+internal fun Watching(v: GameView, seen: Int, canRestart: Boolean, onAgain: () -> Unit, onLeave: () -> Unit) = Column(Modifier.fillMaxWidth().heightIn(min = PANEL).padding(12.dp), Arrangement.spacedBy(10.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+  val phase = when (val p = v.phase) {
+    is Phase.Turn -> "${v.player(p.player).name}'s turn"
+    is Phase.Contest -> "${v.player(p.owner).name} claims: ${p.claim}"
+    is Phase.Ichi -> "${v.player(p.player).name} has one card left"
+    is Phase.Guess -> "The table guesses ${v.player(p.target).name}'s card"
+    is Phase.Choice -> "${v.player(p.player).name} is choosing a reward"
+    is Phase.Over -> ""
+  }
+  Say(if (v.me.out) "You're out" else "You came in ${ordinal(v.me.place ?: 1)}", if (v.hands.isEmpty()) phase else "$phase\nTap a player to see their hand")
+  Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    if (canRestart) MainButton("New game", onAgain, Modifier.weight(1.4f))
+    OtherButton("Leave", onLeave, Modifier.weight(1f))
   }
 }
 
@@ -222,7 +251,7 @@ private fun PanelContent(v: GameView, rules: Rules, cards: List<Card>, unpick: (
         v.you in p.waitingFor -> GuessForm(v.player(p.target).name, rules.config.deck, rules.config.modules.ichi.coloredActionsAreAction, act)
         else -> Say("Your guess is in", waitingText(v, p.waitingFor))
       }
-      is Phase.Choice -> if (p.player == v.you) MyChoice(v, p, act) else Say("${v.player(p.player).name} is choosing a reward")
+      is Phase.Choice -> if (p.player == v.you) MyChoice(v, p, rules.config.baseRules.swapMaxGap, act) else Say("${v.player(p.player).name} is choosing a reward")
       is Phase.Over -> {}
     }
   }
@@ -289,6 +318,13 @@ private fun MyTurn(v: GameView, p: Phase.Turn, rules: Rules, cards: List<Card>, 
   var color by remember { mutableStateOf<CardColor?>(null) }
   val option = options.firstOrNull { it.claim.id == chosen } ?: options.firstOrNull()
   val wild = cards.lastOrNull()?.rank?.isWild == true
+  // Nobody should do this by accident.
+  val totem = cards.singleOrNull()?.takeIf { it.rank == Rank.TOTEM && t.pendingDraw == 0 }
+  if (totem != null) {
+    Say("The Totem", "Keep it hidden: it saves you once if you hold too many cards. If it's seen, you're out")
+    OtherButton("Show it and go out", { act(Action.Play(listOf(totem.id))) }, Modifier.fillMaxWidth())
+    return
+  }
 
   when {
     cards.isEmpty() -> when {
@@ -348,7 +384,7 @@ private val Claim.id get() = Triple(type, usePile, rule?.id)
 /** What a single card will do, or null if it only changes the pile. */
 private fun playEffect(card: Card, v: GameView, stacking: Boolean): String? = when (card.rank) {
   Rank.SKIP -> if (v.table.skipGrantsBonusTurn) "You take another turn" else "The next player loses a turn"
-  Rank.REVERSE -> if (v.players.size == 2) "The next player loses a turn" else "Play changes direction"
+  Rank.REVERSE -> if (v.players.count { it.playing } == 2) "The next player loses a turn" else "Play changes direction"
   Rank.DRAW2, Rank.WILD4 -> "The next player ${if (stacking) "answers it or " else ""}draws ${v.table.pendingDraw + card.rank.drawValue}"
   Rank.AGAIN -> "You take another turn"
   Rank.SHIELD -> if (v.table.pendingDraw > 0) "Cancels the draw stack" else "Keep it to block a draw stack later"
@@ -415,12 +451,12 @@ private fun GuessForm(target: String, deck: DeckRules, anyAction: Boolean, act: 
 }
 
 @Composable
-private fun MyChoice(v: GameView, p: Phase.Choice, act: (Action) -> Unit) {
+private fun MyChoice(v: GameView, p: Phase.Choice, gap: Int, act: (Action) -> Unit) {
   when (p.kind) {
     ChoiceKind.SWAP_HANDS -> {
       Say("Swap hands with someone?")
       Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        v.players.filter { it.id != v.you }.forEach { o -> Button({ act(Action.Choose(player = o.id)) }) { Text("${o.name} (${o.handCount})") } }
+        v.players.filter { it.id != v.you && it.playing && (gap == 0 || v.hand.size - it.handCount <= gap) }.forEach { o -> Button({ act(Action.Choose(player = o.id)) }) { Text("${o.name} (${o.handCount})") } }
       }
     }
     ChoiceKind.DISCARD -> Say("Tap a card to discard it")

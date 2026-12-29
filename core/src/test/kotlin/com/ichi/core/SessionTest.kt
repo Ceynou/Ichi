@@ -111,4 +111,43 @@ class SessionTest {
     guest.await("lobby") { it.lobby.size == 2 }
     guest.close(); host.close()
   }
+
+  /** Two ends of a pipe, standing in for a Bluetooth link. */
+  private fun wire(): Pair<Connection, Connection> {
+    val server = java.net.ServerSocket(0)
+    val a = Socket("127.0.0.1", server.localPort); val b = server.accept(); server.close()
+    return SocketConnection(a) to SocketConnection(b)
+  }
+
+  @Test fun `a phone out of reach joins through another one, and gets the recording`() = runBlocking {
+    val host = host(GameConfig(baseRules = BaseRules(startingHand = 3), timers = Timers(enabled = false)))
+    val near = ClientSession(scope, "Near", "?") { wire().let { (a, b) -> host.accept(b); a } }
+    near.await("lobby") { it.lobby.size == 2 }
+    val far = ClientSession(scope, "Far", "?") { wire().let { (a, b) -> near.relay(b); a } }
+    far.await("lobby") { it.lobby.size == 3 }
+    val farther = ClientSession(scope, "Farther", "?") { wire().let { (a, b) -> far.relay(b); a } }
+    farther.await("lobby") { it.lobby.size == 4 }
+    assertEquals(listOf("Host", "Near", "Far", "Farther"), host.state.value.lobby.map { it.name })
+    host.startGame()
+    val you = farther.await("game") { it.view != null }.view!!.you
+    assertEquals(3, you)
+    // Bots take over the others, so the game comes to its end.
+    val sessions = listOf(host, near, far, farther)
+    withTimeout(60_000) {
+      while (host.recording.value == null) {
+        sessions.forEach { s -> s.state.value.view?.let { v ->
+          val bot = Bot(Rules(s.state.value.config.sanitized()), Random(v.phaseId))
+          (bot.decide(v) ?: return@let).let(s::act)
+        } }
+        delay(3)
+      }
+    }
+    val r = withTimeout(8_000) { farther.recording.first { it != null } }!!
+    assertEquals(3, r.seat)
+    assertEquals(4, r.ranking!!.size)
+    // When the phone in between leaves, those behind it lose their way too.
+    near.close()
+    host.await("drop") { s -> s.lobby.drop(1).none { it.connected } }
+    host.close()
+  }
 }

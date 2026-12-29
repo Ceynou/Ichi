@@ -104,7 +104,7 @@ fun CardFace(card: Card, width: Dp, modifier: Modifier = Modifier, wildColor: Ca
   val palette = LocalPalette.current
   Box(
     modifier.size(width, width * 1.45f).clip(shape).background(card.color.paint)
-      .border(width * .035f, if (card.rank.isWild) Muted else Paper.copy(alpha = .85f), shape)
+      .border(width * .035f, if (card.rank.isWild) Muted else if (card.rank == Rank.TOTEM) Color(0xFFF2B631) else Paper.copy(alpha = .85f), shape)
       .then(if (card.rank.isWild && wildColor != null) Modifier.wildRim(wildColor, spread) else Modifier)
       .clearAndSetSemantics { contentDescription = card.toString() },
   ) {
@@ -124,6 +124,7 @@ fun CardFace(card: Card, width: Dp, modifier: Modifier = Modifier, wildColor: Ca
             suit(color, color.paint, center + Offset(cos(a), sin(a)) * (c * 1.6f), c * .56f)
           }
         }
+        Rank.TOTEM -> Canvas(Modifier.size(width * .62f)) { totem() }
         Rank.AGAIN, Rank.SHIELD, Rank.DROP, Rank.RAIN, Rank.SWAP -> Canvas(Modifier.size(width * .58f)) { symbol(card.rank, ink) }
         else -> Text(card.rank.label, color = ink, style = fixedText(width * if (card.rank == Rank.DRAW2) .5f else .74f))
       }
@@ -136,6 +137,21 @@ fun CardFace(card: Card, width: Dp, modifier: Modifier = Modifier, wildColor: Ca
     }
     if (card.color != null) Box(Modifier.align(Alignment.BottomEnd).padding(width * .1f)) { SuitIcon(card.color!!, width * .17f) }
   }
+}
+
+/** A carved mask that keeps an eye on you. */
+private fun DrawScope.totem() {
+  val w = size.width
+  fun at(x: Float, y: Float) = Offset(x * w, y * w)
+  val gold = Color(0xFFF2B631)
+  drawPath(Path().apply { moveTo(w * .14f, 0f); lineTo(w * .86f, 0f); lineTo(w * .94f, w * .5f); lineTo(w * .7f, w); lineTo(w * .3f, w); lineTo(w * .06f, w * .5f); close() }, gold)
+  for (s in -1..1 step 2) {
+    drawCircle(WildInk, w * .12f, at(.5f + s * .2f, .38f)); drawCircle(gold, w * .045f, at(.5f + s * .2f, .38f))
+    drawLine(WildInk, at(.5f + s * .08f, .24f), at(.5f + s * .34f, .14f), w * .07f, StrokeCap.Round)
+  }
+  drawLine(WildInk, at(.5f, .42f), at(.5f, .58f), w * .07f, StrokeCap.Round)
+  drawRect(WildInk, at(.32f, .7f), Size(w * .36f, w * .13f))
+  for (i in 0..2) drawRect(gold, at(.37f + i * .1f, .7f), Size(w * .05f, w * .13f))
 }
 
 private fun DrawScope.symbol(rank: Rank, ink: Color) {

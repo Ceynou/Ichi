@@ -37,7 +37,7 @@ sealed interface Phase {
   @Serializable @SerialName("guess") data class Guess(val target: Int, val caller: Int, val waitingFor: List<Int>) : Phase
   /** [cards] is only filled in for the player who is choosing. */
   @Serializable @SerialName("choice") data class Choice(val player: Int, val kind: ChoiceKind, val cards: List<Card> = emptyList()) : Phase
-  @Serializable @SerialName("over") data class Over(val winner: Int) : Phase
+  @Serializable @SerialName("over") data class Over(val winner: Int, /** Everyone, best first. */ val ranking: List<Int> = listOf(winner)) : Phase
 }
 
 @Serializable
@@ -47,9 +47,15 @@ data class PlayerView(
   val isBot: Boolean,
   val handCount: Int,
   val willSkip: Boolean = false,
-  /** Shown by the Open Hand terrain. */
+  /** Shown by the Open Hand effect. */
   val revealed: Card? = null,
-)
+  /** 1 for whoever got rid of their cards first, and so on. Null while playing or out. */
+  val place: Int? = null,
+  /** Had too many cards, or was seen with the Totem. */
+  val out: Boolean = false,
+) {
+  val playing get() = place == null && !out
+}
 
 @Serializable
 enum class LogKind { INFO, PLAY, PENALTY, CONTEST, ICHI, FIELD, WIN }
@@ -103,11 +109,19 @@ sealed interface What {
   @Serializable @SerialName("took") data class Took(val player: Int) : What
   @Serializable @SerialName("timed_out") data class TimedOut(val player: Int) : What
   @Serializable @SerialName("reshuffled") data object Reshuffled : What
+  /** [player] got rid of their cards and the others play on. */
+  @Serializable @SerialName("finished") data class Finished(val player: Int, val place: Int) : What
+  /** [player] is out, by too many cards or by the [totem]. */
+  @Serializable @SerialName("out") data class Out(val player: Int, val totem: Boolean, val cards: Int = 0) : What
+  /** [player] had too many cards but stays in, thanks to the [totem] or by losing [lost] cards. */
+  @Serializable @SerialName("saved") data class Saved(val player: Int, val totem: Boolean, val lost: Int) : What
+  /** [player] got [count] action cards from someone who went out. */
+  @Serializable @SerialName("inherited") data class Inherited(val from: Int, val player: Int, val count: Int) : What
   @Serializable @SerialName("won") data class Won(val player: Int) : What
 }
 
 @Serializable
-data class ActiveEffect(val effect: PassiveEffect, val turnsLeft: Int?)
+data class ActiveEffect(val effect: FieldEffect, val turnsLeft: Int?)
 
 /** All that one player may know. Nothing else ever leaves the host. */
 @Serializable
@@ -128,14 +142,19 @@ data class GameView(
   val reveal: Reveal?,
   /** The latest things that happened, oldest first. */
   val happenings: List<Happening> = emptyList(),
+  /** Every hand, for those who are done or out, and once the game is over. */
+  val hands: Map<Int, List<Card>> = emptyMap(),
+  /** The hidden stack that waits for a contest, for the same people. */
+  val stack: List<Card> = emptyList(),
 ) {
+  val watching get() = !me.playing
   fun player(id: Int) = players.first { it.id == id }
   val me get() = player(you)
 
   /** Who plays after [id] if nothing else happens. */
   fun nextAfter(id: Int): Int {
     val start = players.indexOfFirst { it.id == id }
-    val order = (1..players.size).map { players[Math.floorMod(start + it * direction, players.size)] }
+    val order = (1..players.size).map { players[Math.floorMod(start + it * direction, players.size)] }.filter { it.playing }.ifEmpty { return id }
     return (order.firstOrNull { !it.willSkip } ?: order.first()).id
   }
 }

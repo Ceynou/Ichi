@@ -11,6 +11,8 @@ class Bot(
   private val suspicion: Double = rng.nextDouble() * 0.12,
   /** Multiplies how likely it is to contest. */
   private val doubtful: Double = 1.0,
+  /** Collects this many cards to swap them away. 0 means it doesn't. */
+  private val hoard: Int = 0,
 ) {
 
   /** Milliseconds to "think" before acting in the current phase. */
@@ -25,7 +27,7 @@ class Bot(
 
   fun decide(v: GameView): Action? = when (val ph = v.phase) {
     is Phase.Turn -> if (ph.player == v.you) turn(v, ph) else null
-    is Phase.Contest -> if (v.you !in ph.waitingFor) null else if (rng.nextDouble() < doubt(v, ph).let { if (it >= 1) it else it * doubtful }) Action.Contest else Action.LetGo
+    is Phase.Contest -> if (v.you !in ph.waitingFor) null else if (rng.nextDouble() < doubt(v, ph).let { if (it >= 1) it else if (hoard > 0) 1.0 else it * doubtful * (1 + (v.table.bluffMultiplier - 1) * .4) }) Action.Contest else Action.LetGo
     is Phase.Ichi -> when {
       v.you !in ph.waitingFor -> null
       ph.player == v.you || rng.nextDouble() < 0.35 -> Action.CallIchi
@@ -47,11 +49,17 @@ class Bot(
 
   private fun turn(v: GameView, ph: Phase.Turn): Action {
     val usable = { p: Action.Play -> ph.mustUse == null || ph.mustUse in p.cards }
-    val plays = rules.genuinePlays(v.hand, v.table).filter(usable)
+    val totem = v.hand.firstOrNull { it.rank == Rank.TOTEM }
+    // A hand of nothing but the Totem is a lost one.
+    val plays = rules.genuinePlays(v.hand, v.table).filter(usable).filter { totem == null || v.hand.size - it.cards.size > 1 }
     val stacksOk = rules.config.modules.stackBluffing.enabled
-    if (stacksOk && rng.nextDouble() < nerve * if (plays.isEmpty()) 1.6 else 0.7) bluff(v)?.takeIf(usable)?.let { return it }
+    if (hoard > 0) hoard(v, ph, plays)?.let { return it }
+    if (stacksOk && v.table.contestsDisabled) dump(v)?.takeIf(usable)?.let { return it }
+    // Getting rid of the Totem takes a stack that nobody looks into.
+    if (stacksOk && totem != null && v.hand.size <= 4) bluff(v, totem)?.takeIf(usable)?.let { return it }
+    if (stacksOk && rng.nextDouble() < nerve / v.table.bluffMultiplier * if (plays.isEmpty()) 1.6 else 0.7) bluff(v)?.takeIf(usable)?.let { return it }
     if (plays.isEmpty()) return fallback(v)!!
-    val urgent = v.players.any { it.id != v.you && it.handCount <= 2 }
+    val urgent = v.players.any { it.id != v.you && it.playing && it.handCount <= 2 }
     return plays.maxBy { play ->
       val cards = play.cards.map { id -> v.hand.first { it.id == id } }
       val top = cards.last()
@@ -62,17 +70,54 @@ class Bot(
     }
   }
 
-  private fun bluff(v: GameView): Action.Play? {
+  /** Nobody may contest, so the biggest lie is the best one. */
+  private fun dump(v: GameView): Action.Play? {
+    val hand = v.hand.sortedByDescending { it.rank == Rank.TOTEM }
+    val m = rules.config.modules
+    val best = hand.filter { it.rank != Rank.TOTEM }.flatMap { top ->
+      val rest = hand - top
+      (2..hand.size).flatMap { n -> rules.claimsFor(rest.take(n - 1) + top, v.table).map { it.claim to rest.take(n - 1) + top } }
+    }.maxByOrNull { (c, cards) ->
+      val extra = when {
+        c.type == PlayType.SQUARE && m.square.reward == JackpotReward.DISCARD_EXTRA -> c.count
+        c.type.isPoker && m.pokerHands.reward == PokerReward.DISCARD_ONE -> 1
+        else -> 0
+      }
+      minOf(cards.size + extra, hand.size) * 10 + (if (cards.last().rank.isAction) 3 else 0) - cards.count { it.rank.isWild } + rng.nextDouble()
+    } ?: return null
+    return play(v, best.first, best.second)
+  }
+
+  private fun hoard(v: GameView, ph: Phase.Turn, plays: List<Action.Play>): Action? {
+    val size = v.hand.size
+    val least = v.players.filter { it.id != v.you && it.playing }.minOf { it.handCount }
+    val limit = rules.config.elimination.run { if (enabled) maxHand else Int.MAX_VALUE }
+    val max = rules.config.baseRules.swapMaxGap
+    val swap = plays.firstOrNull { p -> p.cards.size == 1 && v.hand.first { it.id == p.cards[0] }.rank == Rank.SWAP }
+    val closes = max == 0 || size - 1 - least <= max
+    val full = size >= hoard || size + 4 > limit || max > 0 && size - least >= max
+    if (swap != null && closes && size - least >= 3 && (full || least <= 3)) return swap
+    // Without a Swap it is time to play like everyone else at some point.
+    if (rules.config.deck.swap == 0 || v.table.pendingDraw > 0 || full || size < 5 && v.hand.none { it.rank == Rank.SWAP }) return null
+    return if (ph.hasDrawn) Action.Pass else Action.Draw
+  }
+
+  private fun play(v: GameView, c: Claim, cards: List<Card>) =
+    Action.Play(cards.map { it.id }, c.type, c.usePile, bestColor(v).takeIf { cards.last().rank.isWild }, c.rule?.id)
+
+  /** With [hide], a lie that has that card in it. */
+  private fun bluff(v: GameView, hide: Card? = null): Action.Play? {
     if (v.hand.size < 2) return null
+    val totem = v.hand.firstOrNull { it.rank == Rank.TOTEM }
     val size = if (rng.nextInt(3) == 0) 3 else 2
-    val options = v.hand.shuffled(rng).take(5).flatMap { top ->
+    val options = v.hand.filter { it != totem }.shuffled(rng).take(5).flatMap { top ->
       // Get rid of what can't be played honestly.
-      val junk = (v.hand - top).shuffled(rng).sortedBy { rules.connects(it, v.table) }
-      (listOf(size, 3, 4) + rules.combos.map { it.sizes.first }).distinct().filter { it <= v.hand.size }.flatMap { n -> rules.claimsFor(junk.take(n - 1) + top, v.table).filter { !it.genuine }.map { it to junk.take(n - 1) + top } }
+      val junk = listOfNotNull(hide) + (v.hand - top).filter { it != totem }.shuffled(rng).sortedBy { rules.connects(it, v.table) }
+      (listOf(size, 3, 4) + rules.combos.map { it.sizes.first }).distinct().filter { it <= junk.size + 1 && (totem == null || hide != null || v.hand.size - it > 1) }.flatMap { n -> rules.claimsFor(junk.take(n - 1) + top, v.table).filter { !it.genuine }.map { it to junk.take(n - 1) + top } }
     }
     // Of a few ideas, the one that is easiest to believe for what it would cost.
     val (option, cards) = options.shuffled(rng).take(4).minByOrNull { (o, _) -> disbelief(o.claim, v.table) * (o.claim.count + rules.cheaterDrawsAtLeast(o.claim, v.table)) / o.claim.count } ?: return null
-    return Action.Play(cards.map { it.id }, option.claim.type, option.claim.usePile, bestColor(v).takeIf { cards.last().rank.isWild }, option.claim.rule?.id)
+    return play(v, option.claim, cards)
   }
 
   private fun doubt(v: GameView, ph: Phase.Contest): Double {
@@ -122,10 +167,11 @@ class Bot(
 
   private fun choose(v: GameView, ph: Phase.Choice): Action = when (ph.kind) {
     ChoiceKind.SWAP_HANDS -> {
-      val smallest = v.players.filter { it.id != v.you }.minBy { it.handCount }
-      if (smallest.handCount < v.hand.size) Action.Choose(player = smallest.id) else Action.Choose()
+      val gap = rules.config.baseRules.swapMaxGap
+      val smallest = v.players.filter { it.id != v.you && it.playing && (gap == 0 || v.hand.size - it.handCount <= gap) }.minByOrNull { it.handCount } ?: return Action.Choose()
+      if (smallest.handCount < v.hand.size || v.hand.any { it.rank == Rank.TOTEM } && v.hand.size <= 3) Action.Choose(player = smallest.id) else Action.Choose()
     }
-    ChoiceKind.DISCARD -> Action.Choose(card = v.hand.sortedBy { it.rank.isAction }.first().id)
+    ChoiceKind.DISCARD -> Action.Choose(card = v.hand.sortedBy { if (it.rank == Rank.TOTEM && v.hand.size <= 6) -1 else if (it.rank == Rank.TOTEM) 2 else if (it.rank.isAction) 1 else 0 }.first().id)
     ChoiceKind.TAKE_CARD -> Action.Choose()
   }
 

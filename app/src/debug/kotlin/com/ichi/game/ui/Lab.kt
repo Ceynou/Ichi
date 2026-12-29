@@ -102,10 +102,21 @@ object Scenes {
       step(1_500, What.Played(6, c(46, RED, Rank.DRAW2), 1, false), What.PoolGrew(2, 2)) { give(6, -1).pile(c(46, RED, Rank.DRAW2), 2).turn(7) }
       step(1_500, What.Played(7, c(47, RED, Rank.N7), 1, false), What.Drew(0, 4, true)) { give(7, -1).pile(c(47, RED, Rank.N7)).give(0, 4).turn(0) }
       step(2_500, What.Played(0, c(400, RED, Rank.N0), 5, true)) { lose(400, 401, 402, 403, 404).copy(phase = Phase.Contest(0, c(400, RED, Rank.N0), 5, PlayType.SAME_DIGIT, "5 × 0", (1..7).toList())) } },
+    "out" to scene(start.copy(phase = Phase.Turn(1), players = start.players.map { if (it.id == 1) it.copy(handCount = 25) else it })) {
+      step(3_000, What.Drew(1, 1, false), What.Out(1, false, 24), What.Inherited(1, 0, 2)) { copy(players = players.map { if (it.id == 1) it.copy(handCount = 0, out = true) else it }).give(0, 2).turn(2).say("Kuma is out with 26 cards", LogKind.PENALTY) } },
+    "totem" to scene { step(3_000, What.Drew(0, 1, false), What.Saved(0, true, 5)) { copy(hand = hand.take(3)).turn(1).say("The Totem saves You, who keeps 3 cards", LogKind.FIELD) } },
+    "watch" to scene(start.copy(phase = Phase.Turn(2), hand = start.hand.take(1))) {
+      val hands = mapOf(0 to emptyList(), 1 to List(6) { c(500 + it, CardColor.entries[it % 4], Rank.entries[it + 2]) }, 2 to List(5) { c(510 + it, CardColor.entries[(it + 1) % 4], Rank.entries[it + 4]) }, 3 to List(8) { c(520 + it, CardColor.entries[(it + 2) % 4], Rank.entries[it + 1]) })
+      fun GameView.done() = copy(players = players.map { if (it.id == 0) it.copy(place = 1) else it }, hands = hands)
+      step(2_500, What.Finished(0, 1)) { copy(hand = emptyList()).done().say("You are done and come in 1st", LogKind.WIN) }
+      step(4_000, What.Played(2, bluff.last(), 3, true)) { give(2, -3).copy(phase = Phase.Contest(2, bluff.last(), 3, PlayType.SAME_DIGIT, "3 × 7", listOf(1, 3)), stack = bluff).done().say("Neko stacks 3 cards: 3 × 7") } },
     "win" to scene(start.copy(hand = myHand.take(1))) { step(6_000, What.Played(0, myHand[0], 1, false), What.Won(0)) { lose(1).pile(myHand[0]).copy(phase = Phase.Over(0)) } },
     "lose" to scene(start.copy(phase = Phase.Turn(1))) { step(6_000, What.Played(1, c(45, RED, Rank.N1), 1, false), What.Won(1)) { give(1, -6).pile(c(45, RED, Rank.N1)).copy(phase = Phase.Over(1)) } },
   )
 }
+
+/** A quiet moment under each field effect. */
+private val weathers: Map<String, () -> Scene> = Presets.all.associate { e -> "field:${e.id}" to { Scene(Scenes.all.getValue("play")().opening.copy(effects = listOf(ActiveEffect(e, 4)))).apply { step(60_000) { this } } } }
 
 /** Loops one scene, or plays them all with "-e scene all". */
 class LabActivity : ComponentActivity() {
@@ -113,7 +124,7 @@ class LabActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     val name = intent.getStringExtra("scene") ?: "all"
-    val scenes = if (name == "all") Scenes.all.values.toList() else listOf(Scenes.all.getValue(name))
+    val scenes = if (name == "all") Scenes.all.values.toList() else listOf((Scenes.all + weathers).getValue(name))
     Motion.wanted = true
     setMovingContent {
       IchiTheme {

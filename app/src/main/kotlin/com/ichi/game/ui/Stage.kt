@@ -58,6 +58,8 @@ class Stage(private val still: Boolean = false) {
   /** False if everything should just be in its place, as in a preview. */
   internal val moving get() = motionOn && !still
   internal val cards = CardMotion(this)
+  /** A recording that is entered halfway, or wound back, shows the table without dealing it. */
+  internal var replaying = false
 
   /** Happenings, each emitted at the moment its animation should start. */
   val cues: SharedFlow<What> = _cues
@@ -93,7 +95,7 @@ class Stage(private val still: Boolean = false) {
     view = v
     seen = v.happenings.lastOrNull()?.seq ?: 0
     // A lower number is a new game.
-    if (old == null || seen < before) { cards.reset(); busy = false; backlog.value = listOfNotNull(cards.deal(v)); return }
+    if (old == null || seen < before) { cards.reset(); busy = false; backlog.value = if (replaying && v.happenings.isNotEmpty()) { cards.sync(v); emptyList() } else listOfNotNull(cards.deal(v)); return }
     val fresh = v.happenings.filter { it.seq > before }
     // Moves come one at a time, unless the app was in the background or the connection was gone.
     val missed = fresh.isNotEmpty() && fresh.first().seq > before + 1 || fresh.count { it.what is What.Played } > 1
@@ -141,6 +143,10 @@ class Stage(private val still: Boolean = false) {
       is What.Discarded, is What.Took -> 350
       is What.TimedOut -> 350
       What.Reshuffled -> 480
+      is What.Out -> 900
+      is What.Saved -> 800
+      is What.Finished -> 700
+      is What.Inherited -> 260 + spread(what.count, DRAW_GAP)
       is What.Won -> 0
     }
   }

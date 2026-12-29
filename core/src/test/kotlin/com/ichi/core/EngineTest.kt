@@ -11,11 +11,11 @@ class EngineTest {
   private fun c(color: CardColor?, rank: Rank) = Card(nextId++, color, rank)
 
   /** No starting effects or rotation unless a test asks for them. */
-  private val quiet = GameConfig(modules = Modules(passiveEffects = PassiveEffects(activePassives = emptyList(), rotateEveryTurns = 0, comboActivatesTerrain = false),
+  private val quiet = GameConfig(BaseRules(playOn = false), modules = Modules(fieldEffects = FieldEffects(active = emptyList(), rotateEveryTurns = 0, comboBringsEffect = false),
     // The penalties of the original spec, which the examples below come from.
     stackBluffing = StackBluffing(returnMode = ReturnMode.ACTION_STAYS_BUT_DRAW, capMode = CapMode.CAPPED), combos = Combos(bigComboReward = true)))
   private fun quiet(f: Modules.() -> Modules) = quiet.copy(modules = quiet.modules.f())
-  private fun with(vararg ids: String) = quiet { copy(passiveEffects = passiveEffects.copy(activePassives = ids.toList())) }
+  private fun with(vararg ids: String) = quiet { copy(fieldEffects = fieldEffects.copy(active = ids.toList())) }
 
   private inner class Fixture(config: GameConfig = quiet, n: Int = 3, pile: Card = c(RED, N2)) {
     val e = GameEngine(config, (0 until n).map { Seat(it, "P$it", false) }, Random(1), 0)
@@ -205,7 +205,7 @@ class EngineTest {
   }
 
   @Test fun `by default a caught bluffer takes everything back and draws as many`() {
-    val f = Fixture(GameConfig(modules = Modules(passiveEffects = quiet.modules.passiveEffects)))
+    val f = Fixture(GameConfig(modules = Modules(fieldEffects = quiet.modules.fieldEffects)))
     val s = arrayOf(c(GREEN, N4), c(RED, SKIP), c(BLUE, N9), c(GREEN, N1), c(GREEN, N2))
     f.give(f.p0, *s, *junk)
     f.ok(f.play(f.p0, *s, type = PlayType.SAME_COLOR))
@@ -217,7 +217,7 @@ class EngineTest {
   }
 
   @Test fun `poker hands earn a discard, and nobody is skipped for someone else's contest`() {
-    fun run(type: PlayType, vararg s: Card) = Fixture(GameConfig(modules = Modules(passiveEffects = quiet.modules.passiveEffects)), n = 4).also { f ->
+    fun run(type: PlayType, vararg s: Card) = Fixture(GameConfig(modules = Modules(fieldEffects = quiet.modules.fieldEffects)), n = 4).also { f ->
       f.give(f.p0, *s, *junk); f.give(f.p2, *junk)
       f.ok(f.play(f.p0, *s, type = type)); f.act(f.p2, Action.Contest)
     }
@@ -456,14 +456,14 @@ class EngineTest {
       if (contest) f.act(f.p1, Action.Contest) else f.timeout()
       return f
     }
-    assertEquals(Phase.Over(run(true, true).p0), run(true, true).e.phase)
+    assertEquals(run(true, true).p0, (run(true, true).e.phase as Phase.Over).winner)
     assertTrue(run(false, false).e.phase is Phase.Over)
     run(false, true).let { assertTrue(it.e.phase is Phase.Turn); assertEquals(4, it.hand(it.p0).size) }
   }
 
   @Test fun `caught final all-action bluff still cannot win when no draw is owed`() {
     val f = Fixture(quiet { copy(stackBluffing = stackBluffing.copy(returnMode = ReturnMode.ACTION_STAYS, minCheaterDraw = 0),
-      passiveEffects = passiveEffects.copy(customPassives = listOf(PassiveEffect("z", "Z", overrides = Overrides(penaltyCap = 0))), activePassives = listOf("z"))) })
+      fieldEffects = fieldEffects.copy(custom = listOf(FieldEffect("z", "Z", overrides = Overrides(penaltyCap = 0))), active = listOf("z"))) })
     val s = arrayOf(c(GREEN, REVERSE), c(RED, SKIP))
     f.give(f.p0, *s)
     f.ok(f.play(f.p0, *s, type = PlayType.SAME_COLOR)); f.act(f.p1, Action.Contest)
@@ -528,10 +528,10 @@ class EngineTest {
     d.ok(d.play(d.p0, r)); assertEquals(d.p0, d.turnOf())
   }
 
-  @Test fun `terrain effects`() {
+  @Test fun `field effects`() {
     Fixture(with("red_inferno")).let { f -> val a = c(RED, N8); f.give(f.p0, a, *junk); f.give(f.p1, *junk); f.ok(f.play(f.p0, a)); assertEquals(4, f.hand(f.p1).size) }
     Fixture(with("tax_zone")).let { f -> val a = c(RED, SKIP); f.give(f.p0, a, *junk); f.ok(f.play(f.p0, a)); assertEquals(4, f.hand(f.p0).size) }
-    Fixture(with("double_speed")).let { f -> val a = c(RED, SKIP); f.give(f.p0, a, *junk); f.ok(f.play(f.p0, a)); assertEquals(f.p0, f.turnOf()) }
+    Fixture(with("skip_ahead")).let { f -> val a = c(RED, SKIP); f.give(f.p0, a, *junk); f.ok(f.play(f.p0, a)); assertEquals(f.p0, f.turnOf()) }
     Fixture(with("inverted_colors")).let { f -> val a = c(BLUE, N8); f.give(f.p0, a, *junk); f.ok(f.play(f.p0, a)) }
     Fixture(with("shadow_realm")).let { f -> val s = arrayOf(c(GREEN, N8), c(RED, N3)); f.give(f.p0, *s, *junk); f.ok(f.play(f.p0, *s, type = PlayType.SAME_COLOR)); assertEquals(f.p1, f.turnOf()) }
     Fixture(with("flat_caps")).let { f -> val s = arrayOf(c(GREEN, N8), c(RED, N7), c(BLUE, N7)); f.give(f.p0, *s, *junk); f.ok(f.play(f.p0, *s, type = PlayType.JACKPOT)); f.act(f.p1, Action.Contest); assertEquals(8, f.hand(f.p0).size) }
@@ -544,8 +544,8 @@ class EngineTest {
     }
   }
 
-  @Test fun `terrain fades after its turns`() {
-    val f = Fixture(with("shadow_realm"))
+  @Test fun `an effect fades after its turns`() {
+    val f = Fixture(quiet { copy(fieldEffects = fieldEffects.copy(active = listOf("open_hand"), custom = listOf(Presets.byId("open_hand").copy(duration = EffectDuration(DurationMode.TURNS, 3))))) })
     repeat(3) {
       assertEquals(1, f.e.viewFor(0, 0).effects.size)
       f.act(f.turnOf(), Action.Draw); f.act(f.turnOf(), Action.Pass)
@@ -647,8 +647,8 @@ class EngineTest {
     Fixture(with("swapped_colors")).let { f -> val r = c(RED, N8); val b = c(BLUE, N8); f.give(f.p0, r, b, *junk); assertNotNull(f.play(f.p0, r)); f.ok(f.play(f.p0, b)) }
     Fixture(with("quiet_ending")).let { f -> val a = c(RED, N8); f.give(f.p0, a, c(BLUE, N9)); f.ok(f.play(f.p0, a)); assertEquals(f.p1, f.turnOf()) }
     val edited = Presets.all.first { it.id == "flat_caps" }.copy(name = "Mine", overrides = Overrides(penaltyCap = 2, capLimitsDrawStacks = true))
-    val config = quiet { copy(passiveEffects = passiveEffects.copy(activePassives = listOf("flat_caps"), customPassives = listOf(edited))) }
-    assertEquals(Presets.all.size, config.modules.passiveEffects.catalogue.size)
+    val config = quiet { copy(fieldEffects = fieldEffects.copy(active = listOf("flat_caps"), custom = listOf(edited))) }
+    assertEquals(Presets.all.size, config.modules.fieldEffects.catalogue.size)
     Fixture(config).let { f -> val a = c(null, WILD4); f.give(f.p0, a, *junk); f.give(f.p1, *junk); f.ok(f.play(f.p0, a, color = RED)); f.act(f.p1, Action.Draw); assertEquals(5, f.hand(f.p1).size) }
   }
 
@@ -662,12 +662,12 @@ class EngineTest {
       "timers":{"enabled":true,"turn_seconds":15,"contest_window_seconds":5,"ichi_window_seconds":3,"timeout_action":"auto_draw_and_pass"},
       "modules":{"stack_bluffing":{"enabled":true,"return_mode":"action_stays_but_draw","draw_cap":4,"contest_penalty_mode":"same_as_draw_or_fixed","fixed_contest_draw":2},
       "passive_effects":{"enabled":true,"max_active_terrains":1,"allow_stacking_passives":true,"active_passives":["red_inferno","silence_zone"]}}}}"""
-    assertEquals(GameConfig(modules = Modules(stackBluffing = StackBluffing(returnMode = ReturnMode.ACTION_STAYS_BUT_DRAW), passiveEffects = PassiveEffects(activePassives = listOf("red_inferno", "silence_zone")))), ConfigJson.decode(sample))
-    val custom = GameConfig(modules = Modules(passiveEffects = PassiveEffects(customPassives = Presets.all)))
+    assertEquals(GameConfig(modules = Modules(stackBluffing = StackBluffing(returnMode = ReturnMode.ACTION_STAYS_BUT_DRAW), fieldEffects = FieldEffects(active = listOf("red_inferno", "silence_zone")))), ConfigJson.decode(sample))
+    val custom = GameConfig(modules = Modules(fieldEffects = FieldEffects(custom = Presets.all)))
     assertEquals(custom, ConfigJson.decode(ConfigJson.encode(custom)))
     val inferno = """{"game_config":{"modules":{"passive_effects":{"custom_passives":[{"id":"red_inferno","name":"Red Inferno","type":"terrain",
       "duration":{"mode":"turns","value":5},"trigger_hook":"onCardPlayed","condition":{"card_color":"red"},"effect":{"target":"next_player","action":"draw","value":1},"overrides":{}}]}}}}"""
-    assertEquals(Presets.all.first().copy(description = ""), ConfigJson.decode(inferno).modules.passiveEffects.customPassives.single())
+    assertEquals(Presets.all.first().copy(description = ""), ConfigJson.decode(inferno).modules.fieldEffects.custom.single())
     assertThrows(IllegalArgumentException::class.java) { ConfigJson.decode("{oops") }
   }
 

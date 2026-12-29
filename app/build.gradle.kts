@@ -34,7 +34,7 @@ android {
 
   testOptions {
     unitTests.isIncludeAndroidResources = true
-    unitTests.all { it.maxHeapSize = "2g" }
+    unitTests.all { it.maxHeapSize = "2g"; it.maxParallelForks = 2 }
   }
 
   packaging {

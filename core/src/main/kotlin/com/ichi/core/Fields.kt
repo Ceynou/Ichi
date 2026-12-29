@@ -1,13 +1,17 @@
 package com.ichi.core
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-enum class PassiveType {
+enum class FieldType {
   /** Takes one of the limited field slots. */
-  @SerialName("terrain") TERRAIN,
-  @SerialName("passive") PASSIVE,
+  @JsonNames("terrain") @SerialName("main") MAIN,
+  /** Doesn't take a slot. */
+  @JsonNames("passive") @SerialName("side") SIDE,
 }
 
 @Serializable
@@ -91,63 +95,86 @@ data class Overrides(
   val skipGrantsBonusTurn: Boolean = false,
   val revealHighestDigit: Boolean = false,
   val ichiDisabled: Boolean = false,
+  /** What a caught bluffer draws is multiplied by this. */
+  val bluffMultiplier: Int = 1,
+  /** Turns last this much of their usual time. */
+  val turnTimePercent: Int = 100,
+  /** The biggest stack allowed, whatever is claimed. */
+  val maxStack: Int? = null,
 )
 
 @Serializable
-data class PassiveEffect(
+data class FieldEffect(
   val id: String,
   val name: String,
   val description: String = "",
-  val type: PassiveType = PassiveType.TERRAIN,
+  val type: FieldType = FieldType.MAIN,
   val duration: EffectDuration = EffectDuration(),
   val triggerHook: Hook = Hook.NONE,
   val condition: EffectCondition = EffectCondition(),
   val effect: EffectSpec? = null,
   val overrides: Overrides = Overrides(),
+  /** The ID of the effect that begins when this one's turns are up. */
+  val followedBy: String? = null,
 ) {
+  /** Does nothing in a game without timers. */
+  val onlyTime get() = effect == null && followedBy == null && overrides == Overrides(turnTimePercent = overrides.turnTimePercent) && overrides.turnTimePercent != 100
+
   fun sanitized() = copy(
     id = id.take(40), name = name.take(30), description = description.take(160),
     duration = duration.copy(value = duration.value.coerceIn(if (duration.mode == DurationMode.TURNS) 1 else 0, 99)),
     condition = condition.copy(minCards = condition.minCards.coerceIn(1, 10)),
     effect = effect?.sanitized(),
-    overrides = overrides.copy(penaltyCap = overrides.penaltyCap?.coerceIn(0, 20)),
+    overrides = overrides.copy(penaltyCap = overrides.penaltyCap?.coerceIn(0, 20), bluffMultiplier = overrides.bluffMultiplier.coerceIn(1, 5),
+      turnTimePercent = overrides.turnTimePercent.coerceIn(25, 400), maxStack = overrides.maxStack?.coerceIn(1, 10)),
+    followedBy = followedBy?.take(40)?.takeIf { it != id },
   )
 }
 
 object Presets {
   private fun turns(n: Int) = EffectDuration(DurationMode.TURNS, n)
 
-  val terrains = listOf(
-    PassiveEffect("red_inferno", "Red Inferno", "Every red card played makes the next player draw 1.",
+  val main = listOf(
+    FieldEffect("red_inferno", "Red Inferno", "Every red card played makes the next player draw 1.",
       duration = turns(5), triggerHook = Hook.ON_CARD_PLAYED,
       condition = EffectCondition(cardColor = CardColor.RED), effect = EffectSpec(EffectTarget.NEXT_PLAYER, EffectAction.DRAW, 1)),
-    PassiveEffect("tax_zone", "Tax Zone", "Playing an action card costs you 1 draw, unless it survives a contest.",
+    FieldEffect("tax_zone", "Tax Zone", "Playing an action card costs you 1 draw, unless it survives a contest.",
       duration = turns(8), triggerHook = Hook.ON_CARD_PLAYED,
       condition = EffectCondition(cardKind = CardKind.ACTION, unlessContestedAndWon = true),
       effect = EffectSpec(EffectTarget.SELF, EffectAction.DRAW, 1)),
-    PassiveEffect("double_speed", "Double Speed", "A Skip gives you a bonus turn instead of skipping someone.",
+    FieldEffect("skip_ahead", "Skip Ahead", "A Skip gives you a bonus turn instead of skipping someone.",
       duration = turns(8), overrides = Overrides(skipGrantsBonusTurn = true)),
-    PassiveEffect("combo_surge", "Combo Surge", "A stack of 3 or more lets you discard 1 extra card.",
+    FieldEffect("combo_surge", "Combo Surge", "A stack of 3 or more lets you discard 1 extra card.",
       duration = turns(8), triggerHook = Hook.ON_STACK_PLAYED,
       condition = EffectCondition(minCards = 3), effect = EffectSpec(EffectTarget.SELF, EffectAction.DISCARD, 1)),
-    PassiveEffect("inverted_colors", "Inverted Colors", "Red and Blue match each other. So do Green and Yellow.",
+    FieldEffect("inverted_colors", "Inverted Colors", "Red and Blue match each other. So do Green and Yellow.",
       duration = turns(8), overrides = Overrides(pairedColors = true)),
-    PassiveEffect("swapped_colors", "Swapped Colors", "Red goes only on Blue, Green only on Yellow, and the other way round.",
+    FieldEffect("swapped_colors", "Swapped Colors", "Red goes only on Blue, Green only on Yellow, and the other way round.",
       duration = turns(6), overrides = Overrides(swappedColors = true)),
-    PassiveEffect("shadow_realm", "Shadow Realm", "No contests. Every bluff goes unchallenged.",
-      duration = turns(3), overrides = Overrides(contestsDisabled = true)),
-    PassiveEffect("flat_caps", "Flat Caps", "No contest penalty can exceed 2 cards.",
+    FieldEffect("shadow_realm", "Shadow Realm", "No contests. Every bluff goes unchallenged. The Realm of Truth follows.",
+      duration = turns(3), overrides = Overrides(contestsDisabled = true), followedBy = "realm_of_truth"),
+    FieldEffect("double_speed", "Double Speed", "You have half the time for your turn.",
+      duration = turns(8), overrides = Overrides(turnTimePercent = 50)),
+    FieldEffect("half_speed", "Half Speed", "You have twice the time for your turn.",
+      duration = turns(8), overrides = Overrides(turnTimePercent = 200)),
+    FieldEffect("flat_caps", "Flat Caps", "No contest penalty can exceed 2 cards.",
       duration = turns(8), overrides = Overrides(penaltyCap = 2)),
-    PassiveEffect("open_hand", "Open Hand", "Everyone shows their highest number card.",
+    FieldEffect("open_hand", "Open Hand", "Everyone shows their highest number card.",
       duration = turns(6), overrides = Overrides(revealHighestDigit = true)),
   )
 
-  val passives = listOf(
-    PassiveEffect("silence_zone", "Silence Zone", "Only the next player may contest a stack.",
-      type = PassiveType.PASSIVE, overrides = Overrides(onlyNextPlayerContests = true)),
-    PassiveEffect("quiet_ending", "Quiet Ending", "Nobody can call Ichi.",
-      type = PassiveType.PASSIVE, overrides = Overrides(ichiDisabled = true)),
+  /** Comes after Shadow Realm, and isn't picked at random unless someone adds it. */
+  val truth = FieldEffect("realm_of_truth", "Realm of Truth", "Caught bluffers draw twice as many cards.",
+    duration = turns(4), overrides = Overrides(bluffMultiplier = 2))
+
+  val side = listOf(
+    FieldEffect("silence_zone", "Silence Zone", "Only the next player may contest a stack.",
+      type = FieldType.SIDE, overrides = Overrides(onlyNextPlayerContests = true)),
+    FieldEffect("quiet_ending", "Quiet Ending", "Nobody can call Ichi.",
+      type = FieldType.SIDE, overrides = Overrides(ichiDisabled = true)),
   )
 
-  val all = terrains + passives
+  val all = main + truth + side
+
+  fun byId(id: String) = all.first { it.id == id }
 }

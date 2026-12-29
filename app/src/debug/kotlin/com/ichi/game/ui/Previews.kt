@@ -22,7 +22,7 @@ private fun state(phase: Phase, hand: List<Card> = com.ichi.game.ui.hand, player
   0, true, names.take(players).mapIndexed { i, n -> LobbyPlayer(i, n, i > 0) }, GameConfig(),
   GameView(0, names.take(players).mapIndexed { i, n -> PlayerView(i, n, i > 0, if (i == 0) hand.size else if (i == 2) 1 else 5 + i, i == 3) }, 1, hand,
     Table(Card(90, CardColor.RED, Rank.N3), CardColor.RED, pending, emptyList()), 61, phase, 5, 9_000, 15_000, 9,
-    listOf(ActiveEffect(Presets.all[0], 3), ActiveEffect(Presets.passives[0], null)), listOf(LogEntry(1, log, LogKind.PLAY)), reveal))
+    listOf(ActiveEffect(Presets.all[0], 3), ActiveEffect(Presets.side[0], null)), listOf(LogEntry(1, log, LogKind.PLAY)), reveal))
 
 @Composable private fun Game(s: SessionState) = IchiTheme { GameScreen(s, emptyFlow(), {}, {}, {}, {}) }
 
@@ -31,7 +31,7 @@ private fun state(phase: Phase, hand: List<Card> = com.ichi.game.ui.hand, player
 @Preview(device = PHONE) @Composable fun PreviewLobby() = IchiTheme { LobbyScreen(state(Phase.Turn(0)).copy(view = null), "192.168.1.20:47474", {}, {}, {}, {}, {}, {}, {}, (0..7).toMutableSet()) }
 @Preview(device = PHONE) @Composable fun PreviewRules() = IchiTheme { RulesScreen(GameConfig(), {}, {}) }
 @Preview(device = PHONE) @Composable fun PreviewEditor() = EffectEditorPreview()
-@Composable private fun EffectEditorPreview() = IchiTheme { EffectEditor(Presets.all[0], {}, {}) }
+@Composable private fun EffectEditorPreview() = IchiTheme { EffectEditor(Presets.all[0], onClose = {}) {} }
 @Preview(device = PHONE) @Composable fun PreviewMyTurn() = Game(state(Phase.Turn(0)))
 @Preview(device = PHONE) @Composable fun PreviewContest() = Game(state(Phase.Contest(1, Card(80, CardColor.BLUE, Rank.N7), 3, PlayType.JACKPOT, "Jackpot 7-7-7", listOf(0, 2, 3)), hand.take(6), log = "Kuma stacks 3 cards: Jackpot 7-7-7"))
 @Preview(device = PHONE) @Composable fun PreviewIchi() = Game(state(Phase.Ichi(2, listOf(0, 1, 2, 3)), hand.take(4)))
@@ -59,8 +59,8 @@ private fun state(phase: Phase, hand: List<Card> = com.ichi.game.ui.hand, player
 @Preview(device = SMALL, fontScale = 1.3f) @Composable fun PreviewRulesSmall() = PreviewRules()
 @Preview(device = SMALL, fontScale = 1.3f) @Composable fun PreviewEditorSmall() = EffectEditorPreview()
 @Preview(device = SMALL, fontScale = 1.3f) @Composable fun PreviewStepSmallDone() = Step(6, Action.Contest)
-@Preview(device = "spec:width=360dp,height=2300dp,dpi=320") @Composable fun PreviewCombo() = IchiTheme { ComboEditor(ComboIdeas.all[0].copy(colors = ColorPattern.SEQUENCE, colorSequence = listOf(CardColor.RED, CardColor.GREEN)), PassiveEffects(), {}, {}) }
-@Preview(device = "spec:width=360dp,height=2000dp,dpi=320") @Composable fun PreviewComboExact() = IchiTheme { ComboEditor(ComboIdeas.all[3], PassiveEffects(), {}, {}) }
+@Preview(device = "spec:width=360dp,height=2300dp,dpi=320") @Composable fun PreviewCombo() = IchiTheme { ComboEditor(ComboIdeas.all[0].copy(colors = ColorPattern.SEQUENCE, colorSequence = listOf(CardColor.RED, CardColor.GREEN)), FieldEffects(), {}, {}) }
+@Preview(device = "spec:width=360dp,height=2000dp,dpi=320") @Composable fun PreviewComboExact() = IchiTheme { ComboEditor(ComboIdeas.all[3], FieldEffects(), {}, {}) }
 
 private val allCards = DeckRules(7, 1, 1, 1, 1, 1)
 @Preview(device = "spec:width=420dp,height=620dp,dpi=320") @Composable fun PreviewDeck() = IchiTheme {

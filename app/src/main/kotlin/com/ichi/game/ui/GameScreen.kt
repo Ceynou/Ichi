@@ -1,5 +1,7 @@
 package com.ichi.game.ui
 
+import com.ichi.game.Sounds
+import com.ichi.game.Sounds.Sound
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -29,6 +31,9 @@ import com.ichi.core.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 
+/** Turns the game screen into a player for a recording, with its own controls where the actions would be. */
+class Replaying(val panel: @Composable () -> Unit, val onExit: () -> Unit, /** Goes up whenever the recording is entered at another place. */ val jumps: Int)
+
 /** Turns the game screen into a lesson: instructions replace the top bar, and [order] marks the cards to tap. */
 class Coach(
   val step: Int,
@@ -48,15 +53,15 @@ class Coach(
 )
 
 @Composable
-fun GameScreen(state: SessionState, problems: Flow<String>, act: (Action) -> Unit, onLeave: () -> Unit, onAgain: () -> Unit, onLobby: () -> Unit, coach: Coach? = null) =
-  CompositionLocalProvider(LocalPalette provides (state.view?.table?.colors ?: LocalPalette.current)) { Game(state, problems, act, onLeave, onAgain, onLobby, coach) }
+fun GameScreen(state: SessionState, problems: Flow<String>, act: (Action) -> Unit, onLeave: () -> Unit, onAgain: () -> Unit, onLobby: () -> Unit, coach: Coach? = null, replay: Replaying? = null, onReplay: (() -> Unit)? = null) =
+  CompositionLocalProvider(LocalPalette provides (state.view?.table?.colors ?: LocalPalette.current)) { Game(state, problems, act, onLeave, onAgain, onLobby, coach, replay, onReplay) }
 
 @Composable
-private fun Game(state: SessionState, problems: Flow<String>, act: (Action) -> Unit, onLeave: () -> Unit, onAgain: () -> Unit, onLobby: () -> Unit, coach: Coach?) {
+private fun Game(state: SessionState, problems: Flow<String>, act: (Action) -> Unit, onLeave: () -> Unit, onAgain: () -> Unit, onLobby: () -> Unit, coach: Coach?, replay: Replaying?, onReplay: (() -> Unit)?) {
   val v = state.view ?: return
   val rules = remember(state.config) { Rules(state.config) }
   val still = LocalInspectionMode.current
-  val stage = remember { Stage(still) }
+  val stage = remember { Stage(still).also { it.replaying = replay != null } }
   val fx = rememberFx()
   // Before composition of the children, so they already know whether new cues are on their way.
   remember(v) { v.also(stage::update) }
@@ -71,9 +76,15 @@ private fun Game(state: SessionState, problems: Flow<String>, act: (Action) -> U
   /** Counts them, because the same one can come twice in a row. */
   var refusals by remember { mutableIntStateOf(0) }
   val feel = rememberFeel()
+  var settings by remember { mutableStateOf(false) }
+  val zoom = remember { HandZoom() }
+  /** Whose hand a spectator picked. Until then it is that of whoever's turn it is. */
+  var watched by remember { mutableStateOf<Int?>(null) }
+  val open = v.hands.isNotEmpty() && (replay != null || v.watching)
+  val seen = if (!open) v.you else watched ?: if (replay != null) v.you else (listOfNotNull(actor(v.phase)) + v.players.map { it.id }).firstOrNull { v.player(it).playing } ?: v.you
   LaunchedEffect(problems) { problems.collect { problem = it; refusals++ } }
-  LaunchedEffect(refusals) { if (refusals > 0) { feel.no(); delay(2_500); problem = null } }
-  BackHandler { if (coach != null) coach.onExit() else leaving = true }
+  LaunchedEffect(refusals) { if (refusals > 0) { feel.no(); Sounds.play(Sound.NO); delay(2_500); problem = null } }
+  BackHandler { if (coach != null) coach.onExit() else if (replay != null) replay.onExit() else leaving = true }
   var help by remember { mutableStateOf(false) }
   /** Cards that just arrived in the hand. */
   var fresh by remember { mutableStateOf(emptySet<Int>()) }
@@ -90,7 +101,7 @@ private fun Game(state: SessionState, problems: Flow<String>, act: (Action) -> U
   }
   LaunchedEffect(fresh) { if (fresh.isNotEmpty()) { delay(6_000); fresh = emptySet() } }
 
-  val myMove = when (val p = v.phase) {
+  val myMove = replay == null && when (val p = v.phase) {
     is Phase.Turn -> p.player == v.you
     is Phase.Contest -> v.you in p.waitingFor
     is Phase.Ichi -> v.you in p.waitingFor
@@ -99,14 +110,14 @@ private fun Game(state: SessionState, problems: Flow<String>, act: (Action) -> U
     is Phase.Over -> false
   }
   // Reading the guide must not cost anyone their turn.
-  LaunchedEffect(v.phaseId) { if (myMove) { help = false; if (coach == null) feel.call() } }
+  LaunchedEffect(v.phaseId) { if (myMove) { help = false; if (coach == null) { feel.call(); if (v.phase is Phase.Turn) Sounds.play(Sound.TURN) } } }
   fun send(a: Action) {
     if (a is Action.Play || a == Action.Contest || a == Action.CallIchi || a is Action.Guess) feel.done() else feel.tick()
     act(a)
   }
   val clock = rememberClock(v)
   val urgent by remember { derivedStateOf { clock.ticking && clock.left < .3f } }
-  LaunchedEffect(urgent) { if (urgent && myMove) feel.tick() }
+  LaunchedEffect(urgent) { if (urgent && myMove) { feel.tick(); repeat(3) { Sounds.play(Sound.TICK); delay(500) } } }
   // Only the picture is swapped: the stage and the clock go on behind the guide.
   Changing(help, { _, open -> Slide(if (open) 1 else -1) }, Modifier.fillMaxSize()) { reading ->
     if (reading) {
@@ -114,22 +125,24 @@ private fun Game(state: SessionState, problems: Flow<String>, act: (Action) -> U
       return@Changing
     }
 
-    val over = v.phase as? Phase.Over
+    val over = (v.phase as? Phase.Over).takeIf { replay == null }
     var concluded by remember(over != null) { mutableStateOf(false) }
     Page(over = {
       Box(Modifier.fillMaxSize().stageRoot(stage)) {
-        if (over != null) GameOver(v, over, stage, fx, state.isHost, { concluded = true }, onAgain, onLobby, onLeave)
+        if (over != null) GameOver(v, over, stage, fx, state.isHost, { concluded = true }, onAgain, onLobby, onLeave, onReplay)
         EffectsLayer(stage, v, fx)
       }
       // With the game over, only its result is left to read.
-    }, modifier = Modifier.shaken(fx).then(if (concluded) Modifier.clearAndSetSemantics {} else Modifier)) {
+    }, under = { Ambience(v.effects) }, modifier = Modifier.shaken(fx).then(if (concluded) Modifier.clearAndSetSemantics {} else Modifier)) {
       if (coach != null) CoachPanel(coach)
       if (coach == null || v.effects.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (coach == null) Box {
+        if (replay != null) TextButton(replay.onExit) { Text("Close", color = Paper) }
+        else if (coach == null) Box {
           var menu by remember { mutableStateOf(false) }
-          TextButton({ menu = true }) { Text("Menu") }
+          TextButton({ menu = true }) { Text("Menu", color = Paper) }
           DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem({ Text("What happened") }, { menu = false; history = true })
+            DropdownMenuItem({ Text("Settings") }, { menu = false; settings = true })
             DropdownMenuItem({ Text("Leave game") }, { menu = false; leaving = true })
           }
         }
@@ -141,7 +154,7 @@ private fun Game(state: SessionState, problems: Flow<String>, act: (Action) -> U
           }
         }
         if (coach == null) {
-          TextButton({ help = true }) { Text("Help") }
+          TextButton({ help = true }) { Text("Help", color = Paper) }
         }
       }
       val screen = LocalConfiguration.current
@@ -149,41 +162,45 @@ private fun Game(state: SessionState, problems: Flow<String>, act: (Action) -> U
       val cramped = v.phase is Phase.Guess && myMove && screen.screenHeightDp < 640
       // Large text needs as much room as a small screen lacks.
       val short = screen.screenHeightDp / screen.fontScale < 640
-      if (!cramped) Opponents(v, stage)
+      if (!cramped) Opponents(v, stage, names = Look.names || coach != null, seen.takeIf { open }, if (open) ({ watched = if (watched == it) null else it }) else null)
       // Above the panel and the hand, because cards fly from there and a result may need more height than a small table has.
       Box(Modifier.weight(1f).fillMaxWidth().zIndex(1f).spot(stage, Middle), contentAlignment = Alignment.Center) {
         val turn = v.phase as? Phase.Turn
-        val canDraw = turn != null && turn.player == v.you && coach?.done != true && (!turn.hasDrawn || v.table.pendingDraw > 0)
+        val canDraw = replay == null && turn != null && turn.player == v.you && coach?.done != true && (!turn.hasDrawn || v.table.pendingDraw > 0)
         TableCenter(v, stage, if (canDraw) ({ picked.clear(); send(Action.Draw) }) else null)
         FlightLayer(stage)
-        RevealCard(v.reveal, stage, fx, hide = v.phase is Phase.Contest && myMove, over = v.phase is Phase.Over, stay = coach != null)
+        key(replay?.jumps) { RevealCard(v.reveal, stage, fx, hide = v.phase is Phase.Contest && myMove, over = v.phase is Phase.Over, stay = coach != null) }
       }
-      if (coach == null) LogLines(v.log, v.reveal, problem, refusals, short, covered = short && v.phase is Phase.Contest && myMove)
+      if (coach == null) LogLines(v.log, v.players, v.reveal, problem, refusals, short, covered = short && v.phase is Phase.Contest && myMove)
       Spacer(Modifier.height(6.dp))
-      if (coach == null) TimerBar(clock)
+      if (coach == null && replay == null) TimerBar(clock)
       val lit by animateColorAsState(if (myMove) InkRaised else Ink, tween(280), label = "panel")
       Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), shape = RoundedCornerShape(20.dp), color = lit, contentColor = Paper) {
         Box(Modifier.summons(myMove && coach?.done != true, topic(v))) {
-          ActionPanel(v, rules, picked, clock, if (coach?.done == true) (if (coach.step == coach.steps) "Finish" else "Next") else null, { coach?.onNext() }, ::send)
+          if (replay != null) replay.panel()
+          else if (v.watching && v.phase !is Phase.Over) Watching(v, seen, state.isHost && v.players.none { it.playing && !it.isBot }, onAgain, onLeave)
+          else ActionPanel(v, rules, picked, clock, if (coach?.done == true) (if (coach.step == coach.steps) "Finish" else "Next") else null, { coach?.onNext() }, ::send)
         }
       }
-      val idle = (v.phase as? Phase.Turn)?.player == v.you && picked.isEmpty() && coach?.done != true
+      val idle = myMove && (v.phase as? Phase.Turn)?.player == v.you && picked.isEmpty() && coach?.done != true
       val next = coach?.takeIf { !it.done }?.order?.firstOrNull { it !in picked }
       // On your turn, cards that can't be played alone step back until you start picking.
-      if (!cramped) HandArea(v, stage, picked, faded = if (idle) v.hand.filterNot { rules.connects(it, v.table) }.map { it.id }.toSet() - setOfNotNull(next) else emptySet(), fresh, next) { card ->
+      if (open) Text(if (seen == v.you) "Your hand" else "${v.player(seen).name}'s hand", Modifier.padding(horizontal = 20.dp), color = banner(seen).bright, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+      if (!cramped) HandArea(v, stage, if (open) v.hands[seen].orEmpty() else v.hand, picked, faded = if (idle) v.hand.filterNot { rules.connects(it, v.table) }.map { it.id }.toSet() - setOfNotNull(next) else emptySet(), if (open) emptySet() else fresh, next, zoom, if (open) null else ({ card ->
         val ph = v.phase
-        if (coach?.done == true) return@HandArea
-        if (ph is Phase.Choice && ph.player == v.you && ph.kind == ChoiceKind.DISCARD) send(Action.Choose(card = card.id))
+        if (coach?.done == true) {}
+        else if (ph is Phase.Choice && ph.player == v.you && ph.kind == ChoiceKind.DISCARD) send(Action.Choose(card = card.id))
         else { feel.tick(); if (!picked.remove(card.id)) picked += card.id }
-      }
+      }))
     }
   }
 
-  if (state.link != Link.ONLINE) AlertDialog({}, confirmButton = { TextButton(onLeave) { Text("Leave") } },
+  if (state.link != Link.ONLINE && replay == null) AlertDialog({}, confirmButton = { TextButton(onLeave) { Text("Leave") } },
     title = { Text("Reconnecting") }, text = { Text("A bot plays for you until you're back.") })
   if (leaving) AlertDialog({ leaving = false }, title = { Text("Leave the game?") },
     text = { Text(if (state.isHost) "You're the host, so this ends the game for everyone." else "A bot takes your seat.") },
     confirmButton = { TextButton(onLeave) { Text("Leave") } }, dismissButton = { TextButton({ leaving = false }) { Text("Stay") } })
+  if (settings) SettingsDialog { settings = false }
   fun closeField() { field = null; coach?.onEffectRead() }
   field?.let { AlertDialog(::closeField, title = { Text(it.effect.name) }, text = { Text(it.effect.description.ifEmpty { describeEffect(it.effect) } + when (it.turnsLeft) { null -> ""; 1 -> "\n\n1 turn left."; else -> "\n\n${it.turnsLeft} turns left." }) },
     confirmButton = { TextButton(::closeField) { Text("OK") } }) }

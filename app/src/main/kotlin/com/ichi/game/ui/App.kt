@@ -1,5 +1,8 @@
 package com.ichi.game.ui
 
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
+import com.ichi.game.NearbyTable
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +20,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -102,7 +106,8 @@ import kotlin.random.Random
 
 /** Centers phone-width content on wide screens and keeps it clear of system bars and the keyboard. */
 @Composable
-fun Page(modifier: Modifier = Modifier, over: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) = Surface(Modifier.fillMaxSize()) {
+fun Page(modifier: Modifier = Modifier, over: @Composable () -> Unit = {}, under: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) = Surface(Modifier.fillMaxSize()) {
+  under()
   Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
     Column(modifier.widthIn(max = 560.dp).fillMaxSize(), content = content)
   }
@@ -122,7 +127,8 @@ fun Header(title: String, onBack: () -> Unit, backLabel: String = "Back", traili
 private data class Place(val screen: Screen, val seat: Seat? = null, val playing: Boolean = false) {
   val depth get() = when (screen) {
     Screen.HOME -> 0
-    Screen.JOIN, Screen.WALKTHROUGH -> 1
+    Screen.JOIN, Screen.WALKTHROUGH, Screen.REPLAYS -> 1
+    Screen.REPLAY -> 5
     Screen.TABLE -> if (playing) 3 else 2
     Screen.RULES, Screen.GUIDE -> 4
   }
@@ -154,6 +160,22 @@ fun IchiApp(model: AppModel = viewModel()) {
     if (missing == null) block() else { afterPermission = block; ask.launch(missing) }
   }
 
+  var afterBluetooth by remember { mutableStateOf<(() -> Unit)?>(null) }
+  val turnOn = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { if (model.nearby.isOn) afterBluetooth?.invoke(); afterBluetooth = null }
+  fun poweredBluetooth(block: () -> Unit) {
+    if (model.nearby.isOn) block()
+    else { afterBluetooth = block; try { turnOn.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) } catch (_: RuntimeException) { afterBluetooth = null; model.notice.value = "Turn on Bluetooth first." } }
+  }
+  val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+    val block = afterBluetooth
+    afterBluetooth = null
+    if (granted.values.all { it }) block?.let(::poweredBluetooth) else model.notice.value = "Ichi needs Bluetooth access for that. You can allow it in Settings."
+  }
+  fun withBluetooth(block: () -> Unit) {
+    val missing = model.nearby.missingPermissions()
+    if (missing.isEmpty()) poweredBluetooth(block) else { afterBluetooth = block; askBluetooth.launch(missing.toTypedArray()) }
+  }
+
   val seat = key(session) { session?.let { s -> s.state.collectAsStateWithLifecycle().let { remember { Seat(s, it) } } } }
   val playing by remember(seat) { derivedStateOf { seat?.state?.value?.view != null } }
   val shown = remember { arrayOf(Place(Screen.HOME)) }
@@ -173,19 +195,30 @@ fun IchiApp(model: AppModel = viewModel()) {
           onBots = { model.hostTable(3, false) },
           onHost = { withNetwork { model.hostTable(0, true) } },
           onJoin = { withNetwork { model.screen.value = Screen.JOIN } },
-          onRules = { model.screen.value = Screen.RULES }, greet = !greeted, onMotion = model::setMotion)
+          onRules = { model.screen.value = Screen.RULES }, greet = !greeted, onMotion = model::setMotion, onReplays = { model.screen.value = Screen.REPLAYS })
       }
       Screen.JOIN -> {
         BackHandler { model.screen.value = Screen.HOME }
         DisposableEffect(Unit) { model.lan.search(); onDispose { model.lan.stopSearching() } }
         val found by model.lan.found.collectAsStateWithLifecycle()
-        JoinScreen(found, onBack = { model.screen.value = Screen.HOME }, onJoin = { model.join(it.hosts, it.port) }, onAddress = model::joinByAddress)
+        val near by model.nearby.found.collectAsStateWithLifecycle()
+        var bluetooth by remember { mutableStateOf(model.nearby.available && model.nearby.isOn && model.nearby.missingPermissions().isEmpty()) }
+        if (bluetooth) DisposableEffect(Unit) { model.nearby.search(); onDispose { model.nearby.stopSearching() } }
+        JoinScreen(found, onBack = { model.screen.value = Screen.HOME }, onJoin = { model.join(it.hosts, it.port) }, onAddress = model::joinByAddress,
+          near = near, onNear = model::joinNearby, onBluetooth = if (model.nearby.available && !bluetooth) ({ withBluetooth { bluetooth = true } }) else null)
       }
       Screen.RULES -> {
         val back = { model.screen.value = if (session == null) Screen.HOME else Screen.TABLE }
         BackHandler(onBack = back)
-        RulesScreen(config, model::setConfig, back)
+        val presets by model.presets.collectAsStateWithLifecycle()
+        val preset by model.preset.collectAsStateWithLifecycle()
+        RulesScreen(config, model::setConfig, back, Shelf(presets, preset, model::usePreset, model::savePreset, model::renamePreset, model::deletePreset))
       }
+      Screen.REPLAYS -> {
+        val games by model.replays.list.collectAsStateWithLifecycle()
+        ReplaysScreen(games, { model.screen.value = Screen.HOME }, model::openReplay, model::deleteReplay)
+      }
+      Screen.REPLAY -> remember { model.replay.value }?.let { ReplayScreen(it, model::closeReplay) }
       Screen.GUIDE -> GuideScreen(config, onBack = { model.screen.value = if (session == null) Screen.HOME else Screen.TABLE },
         onWalkthrough = if (session == null) ({ model.screen.value = Screen.WALKTHROUGH }) else null)
       Screen.WALKTHROUGH -> WalkthroughScreen(
@@ -196,15 +229,20 @@ fun IchiApp(model: AppModel = viewModel()) {
         val state by live
         val address by model.address.collectAsStateWithLifecycle()
         val host = s as? HostSession
+        val recording by s.recording.collectAsStateWithLifecycle()
+        val bluetooth by model.nearby.open.collectAsStateWithLifecycle()
         val root = LocalView.current
         DisposableEffect(Unit) { root.keepScreenOn = true; onDispose { root.keepScreenOn = false } }
         LaunchedEffect(state.ended) { state.ended?.let { model.notice.value = it; model.leaveTable() } }
         if (place.playing) {
-          GameScreen(state, s.problems, s::act, onLeave = model::leaveTable, onAgain = { host?.startGame() }, onLobby = { host?.backToLobby() })
+          GameScreen(state, s.problems, s::act, onLeave = model::leaveTable, onAgain = { host?.startGame() }, onLobby = { host?.backToLobby() },
+            onReplay = recording?.let { r -> { model.show(r) } })
         } else {
           BackHandler(onBack = model::leaveTable)
           LobbyScreen(state, address, onLeave = model::leaveTable, onAddBot = { host?.addBot() }, onRemove = { host?.remove(it) },
-            onOpen = { withNetwork(model::openToWifi) }, onRules = { model.screen.value = Screen.RULES }, onGuide = { model.screen.value = Screen.GUIDE }, onStart = { host?.startGame() }, dealt)
+            onOpen = { withNetwork(model::openToWifi) }, onRules = { model.screen.value = Screen.RULES }, onGuide = { model.screen.value = Screen.GUIDE }, onStart = { host?.startGame() }, dealt,
+            bluetooth = bluetooth, onBluetooth = if (model.nearby.available) ({ withBluetooth(model::openToBluetooth) }) else null,
+            rules = if (host != null) model.presets.value.firstOrNull { it.name == model.preset.value && it.config == state.config }?.name else null)
         }
       }
     }
@@ -217,7 +255,9 @@ fun IchiApp(model: AppModel = viewModel()) {
 
 /** Plays the welcome only if [greet] is true at first: when the app opens, not on every way back here. */
 @Composable
-fun HomeScreen(name: String, onName: (String) -> Unit, learned: Boolean, onLearn: () -> Unit, onGuide: () -> Unit, onBots: () -> Unit, onHost: () -> Unit, onJoin: () -> Unit, onRules: () -> Unit, greet: Boolean = false, onMotion: (Boolean) -> Unit = {}) = Page {
+fun HomeScreen(name: String, onName: (String) -> Unit, learned: Boolean, onLearn: () -> Unit, onGuide: () -> Unit, onBots: () -> Unit, onHost: () -> Unit, onJoin: () -> Unit, onRules: () -> Unit, greet: Boolean = false, onMotion: (Boolean) -> Unit = {}, onReplays: () -> Unit = {}) = Page {
+  var settings by remember { mutableStateOf(false) }
+  if (settings) SettingsDialog { settings = false }
   val welcome = remember { Animatable(if (greet && Stage.motionOn) 0f else 1f) }
   // The system's splash screen still covers the first moments.
   LaunchedEffect(Unit) { if (welcome.value < 1f) { delay(140); welcome.animateTo(1f, tween(1_250, easing = LinearEasing)) } }
@@ -245,15 +285,17 @@ fun HomeScreen(name: String, onName: (String) -> Unit, learned: Boolean, onLearn
       BigButton("Learn to play", onLearn, Modifier.arrive(1))
       SecondButton("Play with bots", onBots, Modifier.arrive(2))
     }
-    Text("With friends on the same Wi-Fi", Modifier.arrive(3).fillMaxWidth().padding(top = 12.dp), fontWeight = FontWeight.Bold)
+    Text("With friends nearby", Modifier.arrive(3).fillMaxWidth().padding(top = 12.dp), fontWeight = FontWeight.Bold)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
       SecondButton("Host a table", onHost, Modifier.weight(1f).arrive(4))
       SecondButton("Join a table", onJoin, Modifier.weight(1f).arrive(4))
     }
     OutlinedTextField(name, onName, Modifier.arrive(5).fillMaxWidth(), label = { Text("Your name") }, placeholder = { Text("Player") }, singleLine = true)
-    Row(Modifier.arrive(6)) {
+    FlowRow(Modifier.arrive(6), horizontalArrangement = Arrangement.Center) {
       TextButton(onRules) { Text("Edit rules") }
       TextButton(onGuide) { Text("How to play") }
+      TextButton(onReplays) { Text("Replays") }
+      TextButton({ settings = true }) { Text("Settings") }
     }
     if (Motion.offOnPhone) Motion.wanted?.let { on -> TextButton({ onMotion(!on) }) { Text(if (on) "Turn animations off" else "Turn animations on") } }
   }
@@ -337,17 +379,18 @@ fun BigButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
 }
 
 @Composable
-fun JoinScreen(found: List<FoundTable>, onBack: () -> Unit, onJoin: (FoundTable) -> Unit, onAddress: (String) -> Boolean) = Page {
+fun JoinScreen(found: List<FoundTable>, onBack: () -> Unit, onJoin: (FoundTable) -> Unit, onAddress: (String) -> Boolean,
+  near: List<NearbyTable> = emptyList(), onNear: (NearbyTable) -> Unit = {}, onBluetooth: (() -> Unit)? = null) = Page {
   var text by remember { mutableStateOf("") }
   var wrong by remember { mutableStateOf(false) }
   val seen = remember { mutableSetOf<String>() }
-  val ripples by animateDpAsState(if (found.isEmpty()) 300.dp else 190.dp, tween(360, easing = Landing), label = "searching")
+  val ripples by animateDpAsState(if (found.isEmpty() && near.isEmpty()) 300.dp else 190.dp, tween(360, easing = Landing), label = "searching")
   Header("Join a table", onBack)
   LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
     item("search") {
       Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Calling(ripples, 28.dp, Modifier.padding(top = 4.dp, bottom = 10.dp))
-        Changing(if (found.isEmpty()) "Looking for tables on this Wi-Fi" else "Looking for more tables", { _, _ -> Roll() }) { Text(it, color = Muted) }
+        Changing(if (found.isEmpty() && near.isEmpty()) "Looking for tables nearby" else "Looking for more tables", { _, _ -> Roll() }) { Text(it, color = Muted) }
       }
     }
     items(found, { it.name }) { t ->
@@ -368,6 +411,18 @@ fun JoinScreen(found: List<FoundTable>, onBack: () -> Unit, onJoin: (FoundTable)
         }
       }
     }
+    items(near, { "near ${it.id}" }) { t ->
+      Surface({ onNear(t) }, Modifier.animateItem().fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = InkRaised, contentColor = Paper) {
+        Row(Modifier.padding(16.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+          CardBack(24.dp)
+          Column {
+            Text(t.name, fontWeight = FontWeight.Bold)
+            Text(if (t.hops == 0) "Over Bluetooth. Tap to join" else "Over Bluetooth, through ${if (t.hops == 1) "another phone" else "${t.hops} other phones"}. Tap to join", color = Muted, style = MaterialTheme.typography.bodyMedium)
+          }
+        }
+      }
+    }
+    if (onBluetooth != null) item("bluetooth") { SecondButton("Also look over Bluetooth", onBluetooth, Modifier.animateItem()) }
     item("address") {
       Column(Modifier.animateItem().padding(bottom = 16.dp), Arrangement.spacedBy(12.dp)) {
         Text("Not showing up? Check that both phones are on the same Wi-Fi, or type the address from the host's screen.", Modifier.padding(top = 4.dp))
@@ -381,16 +436,16 @@ fun JoinScreen(found: List<FoundTable>, onBack: () -> Unit, onJoin: (FoundTable)
 
 /** [dealt] holds the players who already have their card, so that only newcomers are dealt one. */
 @Composable
-fun LobbyScreen(state: SessionState, address: String?, onLeave: () -> Unit, onAddBot: () -> Unit, onRemove: (Int) -> Unit, onOpen: () -> Unit, onRules: () -> Unit, onGuide: () -> Unit, onStart: () -> Unit, dealt: MutableSet<Int> = remember { mutableSetOf() }) {
+fun LobbyScreen(state: SessionState, address: String?, onLeave: () -> Unit, onAddBot: () -> Unit, onRemove: (Int) -> Unit, onOpen: () -> Unit, onRules: () -> Unit, onGuide: () -> Unit, onStart: () -> Unit, dealt: MutableSet<Int> = remember { mutableSetOf() }, bluetooth: Boolean = false, onBluetooth: (() -> Unit)? = null, rules: String? = null) {
   var showRules by remember { mutableStateOf(false) }
   Changing(showRules, { _, open -> Slide(if (open) 1 else -1) }) { open ->
     if (open) RulesReadOnly(state.config) { showRules = false }
-    else LobbyPage(state, address, dealt, onLeave, onAddBot, onRemove, onOpen, if (state.isHost) onRules else ({ showRules = true }), onGuide, onStart)
+    else LobbyPage(state, address, dealt, onLeave, onAddBot, onRemove, onOpen, if (state.isHost) onRules else ({ showRules = true }), onGuide, onStart, bluetooth, onBluetooth, rules)
   }
 }
 
 @Composable
-private fun LobbyPage(state: SessionState, address: String?, dealt: MutableSet<Int>, onLeave: () -> Unit, onAddBot: () -> Unit, onRemove: (Int) -> Unit, onOpen: () -> Unit, onRules: () -> Unit, onGuide: () -> Unit, onStart: () -> Unit) = Page {
+private fun LobbyPage(state: SessionState, address: String?, dealt: MutableSet<Int>, onLeave: () -> Unit, onAddBot: () -> Unit, onRemove: (Int) -> Unit, onOpen: () -> Unit, onRules: () -> Unit, onGuide: () -> Unit, onStart: () -> Unit, bluetooth: Boolean, onBluetooth: (() -> Unit)?, rules: String?) = Page {
   Header("Table", onLeave, "Leave") { TextButton(onGuide) { Text("How to play") } }
   Changing(state.link == Link.ONLINE, { _, _ -> Fade }, Modifier.fillMaxSize()) { online ->
     if (!online) Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
@@ -400,7 +455,8 @@ private fun LobbyPage(state: SessionState, address: String?, dealt: MutableSet<I
       // Whoever is there from the start is dealt in one after the other.
       val first = remember { if (dealt.isEmpty()) state.lobby.map { it.id } else emptyList() }
       LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (state.isHost) item("door") { Door(address, onOpen) }
+        if (state.isHost) item("door") { Column { Door(address, onOpen); if (onBluetooth != null) BluetoothDoor(bluetooth, onBluetooth) } }
+        else if (bluetooth) item("relay") { Text("Phones near you can join through yours.", Modifier.padding(vertical = 8.dp), color = Muted) }
         items(state.lobby, { it.id }) { p ->
           PlayerRow(p, if (p.id in first) 140L + 80 * first.indexOf(p.id) else 60, !p.isBot && p.id !in first, dealt, Modifier.animateItem(fadeInSpec = null, placementSpec = spring(.8f, 500f, IntOffset.VisibilityThreshold), fadeOutSpec = tween(160))) {
             when {
@@ -413,7 +469,7 @@ private fun LobbyPage(state: SessionState, address: String?, dealt: MutableSet<I
         if (state.isHost && state.lobby.size < GameEngine.MAX_PLAYERS) item("bot") { Box(Modifier.animateItem()) { TextButton(onAddBot) { Text("Add a bot") } } }
       }
       Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SecondButton("Rules: ${RuleSet.of(state.config)?.title ?: "Custom"}", onRules)
+        SecondButton("Rules: ${rules ?: RuleSet.of(state.config)?.title ?: "Custom"}", onRules)
         if (state.isHost) BigButton(if (state.lobby.size < 2) "Waiting for players" else "Start with ${state.lobby.size} players", onStart, enabled = state.lobby.size >= 2)
         else Text("The host starts the game", Modifier.align(Alignment.CenterHorizontally), color = Muted)
       }
@@ -443,6 +499,17 @@ private fun Door(address: String?, onOpen: () -> Unit) = Surface(Modifier.fillMa
         TextButton(onOpen) { Text("Open to Wi-Fi") }
       }
     }
+  }
+}
+
+@Composable
+private fun BluetoothDoor(open: Boolean, onOpen: () -> Unit) = Surface(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp), shape = RoundedCornerShape(16.dp), color = InkRaised, contentColor = Paper) {
+  if (open) Column(Modifier.padding(16.dp)) {
+    Text("Open over Bluetooth", fontWeight = FontWeight.Bold)
+    Text("Works without Wi-Fi. Everyone who joins this way also takes in phones near them.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+  } else Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Text("No Wi-Fi around?", Modifier.weight(1f), color = Muted)
+    TextButton(onOpen) { Text("Open to Bluetooth") }
   }
 }
 

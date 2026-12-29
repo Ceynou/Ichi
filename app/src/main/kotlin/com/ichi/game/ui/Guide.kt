@@ -68,7 +68,7 @@ private fun Guide(config: GameConfig, onBack: () -> Unit, onWalkthrough: (() -> 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
       if (onWalkthrough != null) BigButton("Try it step by step", onWalkthrough)
       Topic("Your turn") {
-        Body("Be the first to get rid of all your cards. Match the pile by color or by number or symbol. This deck has ${config.deck.colors} colors. If you can't or don't want to, draw a card.")
+        Body("Get rid of all your cards. " + (if (b.playOn) "Whoever is first wins, and the others play on for the next places. " else "Whoever is first wins. ") + "Match the pile by color or by number or symbol. This deck has ${config.deck.colors} colors. If you can't or don't want to, draw ${if (b.drawCount == 1) "a card" else "${b.drawCount} cards"}.")
         Example("Blue 5 is on the pile. These all fit:", Card(0, BLUE, Rank.N9), Card(1, RED, Rank.N5), Card(2, null, Rank.WILD))
         Body(when (b.playAfterDraw) {
           PlayAfterDraw.ANY_CARD -> "After drawing you may still play any card, or pass."
@@ -85,7 +85,7 @@ private fun Guide(config: GameConfig, onBack: () -> Unit, onWalkthrough: (() -> 
         if (d.shield > 0) Meaning(Card(6, BLUE, Rank.SHIELD), "Shield", "Cancels a draw stack aimed at you. Any color of Shield will do.")
         if (d.drop > 0) Meaning(Card(7, RED, Rank.DROP), "Drop", "You may discard one more card.")
         if (d.rain > 0) Meaning(Card(8, GREEN, Rank.RAIN), "Rain", "Everyone else draws 1.")
-        if (d.swap > 0) Meaning(Card(9, YELLOW, Rank.SWAP), "Swap", "You may swap hands with someone.")
+        if (d.swap > 0) Meaning(Card(9, YELLOW, Rank.SWAP), "Swap", "You may swap hands with someone" + if (b.swapMaxGap > 0) ", if yours is at most ${b.swapMaxGap} cards bigger." else ".")
         Meaning(Card(3, null, Rank.WILD), "Wild", "Goes on anything. You pick the color.")
         Meaning(Card(4, null, Rank.WILD4), "+4", "A wild that also makes the next player draw 4.")
         if (b.drawStacking) Body("Answered draw cards add up, and whoever can't answer takes them all." + (if (b.draw2OnDraw4) "" else " A +2 can't answer a +4.") + if (b.drawSkipsTurn) " Taking them ends your turn." else " You still play after taking them.")
@@ -138,7 +138,7 @@ private fun Guide(config: GameConfig, onBack: () -> Unit, onWalkthrough: (() -> 
         if (k.bigComboReward) Body("Stacks of ${k.rewardMinCards} or more also make the next player lose a turn, unless a wild is on top.")
       }
       val own = m.customCombos.filter { it.enabled }
-      if (own.isNotEmpty()) Topic("Your own combos") { own.forEach { ComboSummary(it, m.passiveEffects, config.deck) } }
+      if (own.isNotEmpty()) Topic("Your own combos") { own.forEach { ComboSummary(it, m.fieldEffects, config.deck) } }
       if (s.enabled) Topic("Bluffs and contests") {
         Body("Your claim doesn't have to be true. After a stack is played, the others have a moment to contest it.")
         ContestDemo()
@@ -153,17 +153,26 @@ private fun Guide(config: GameConfig, onBack: () -> Unit, onWalkthrough: (() -> 
           else "If the claim was true, whoever contested draws ${s.fixedContestDraw}.")
         Body("Some claims are riskier for both sides. The contest buttons always show what's at stake.")
       }
+      val e = config.elimination
+      if (e.enabled) Topic("Too many cards") {
+        Body("Nobody may hold more than ${e.maxHand} cards. " + when (e.tooMany) {
+          TooMany.OUT -> "One more and you're out of the game."
+          TooMany.GIVE_ACTIONS -> "One more and you're out of the game, and the others get your action cards at random."
+          TooMany.RETURN_ACTIONS -> "With one more, your action cards go back into the deck and you lose a turn. If you still hold too many, you're out."
+        })
+        if (config.deck.totem) Meaning(Card(10, null, Rank.TOTEM), "Totem", "There is one. If you'd be out, it saves you and leaves you ${e.totemKeeps} cards. But if anyone sees it, you're out: in a contested stack, as your last card, or if you show it yourself. Get rid of it in a stack that nobody contests.")
+      }
       if (m.ichi.enabled) Topic("Ichi") {
         Body("When someone gets down to one card, everyone races to tap Ichi. If the player is first, all others draw ${m.ichi.opponentDraw}.")
         if (m.ichi.guessChallenge) Body("If an opponent is first, " + (if (m.ichi.guessMode == GuessMode.MAJORITY) "the others guess" else "they guess") +
           " the last card. Color and number right: draw ${m.ichi.bothRightDraw} and lose a turn. One right: draw ${m.ichi.oneRightDraw}. Neither: the player goes again.")
       }
-      if (m.passiveEffects.enabled) Topic("Field effects") {
+      if (m.fieldEffects.enabled) Topic("Field effects") {
         Body("Special rules that apply to everyone while they last. Active ones are shown at the top of the table. Tap one to read it.")
-        m.passiveEffects.catalogue.filter { it.id in m.passiveEffects.activePassives || it.id in m.passiveEffects.terrainPool }.forEach {
+        m.fieldEffects.catalogue.filter { it.id in m.fieldEffects.active || it.id in m.fieldEffects.pool }.forEach {
           Column { Text(it.name, fontWeight = FontWeight.Bold); Body(it.description) }
         }
-        if (m.passiveEffects.comboActivatesTerrain && (p.enabled && p.fourOfAKind || q.enabled || m.jackpot.enabled)) Body("A ${listOfNotNull("jackpot".takeIf { m.jackpot.enabled }, "shape".takeIf { q.enabled }, "four of a kind".takeIf { p.enabled && p.fourOfAKind }).joinToString(" or ")} brings in a new one.")
+        if (m.fieldEffects.comboBringsEffect && (p.enabled && p.fourOfAKind || q.enabled || m.jackpot.enabled)) Body("A ${listOfNotNull("jackpot".takeIf { m.jackpot.enabled }, "shape".takeIf { q.enabled }, "four of a kind".takeIf { p.enabled && p.fourOfAKind }).joinToString(" or ")} brings in a new one.")
       }
     }
   }

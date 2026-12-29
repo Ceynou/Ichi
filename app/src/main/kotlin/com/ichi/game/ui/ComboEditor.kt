@@ -84,7 +84,7 @@ fun describeCards(r: ComboRule): String {
 }
 
 /** The whole combo in plain words. */
-fun describeCombo(r: ComboRule, fields: PassiveEffects): String = listOfNotNull(
+fun describeCombo(r: ComboRule, fields: FieldEffects): String = listOfNotNull(
   describeCards(r) + if (r.wildsFit) ". Wilds stand in for any card" else "",
   "Goes on any pile".takeIf { r.onAnything },
   (r.results.map { describeResult(it, "whoever plays it") } + listOfNotNull(r.startsEffect?.let(fields::find)?.let { "${it.name} starts" })).takeIf { it.isNotEmpty() }?.joinToString(", ")?.replaceFirstChar(Char::uppercase),
@@ -104,7 +104,7 @@ private fun rememberExample(r: ComboRule, deck: DeckRules): List<Card>? {
 private fun CardRow(cards: List<Card>) = FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { cards.forEach { CardFace(it, 40.dp) } }
 
 @Composable
-internal fun ComboSummary(r: ComboRule, fields: PassiveEffects, deck: DeckRules) = Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+internal fun ComboSummary(r: ComboRule, fields: FieldEffects, deck: DeckRules) = Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
   Text(r.name, fontWeight = FontWeight.Bold)
   rememberExample(r, deck)?.let { CardRow(it) }
   Text(describeCombo(r, fields), color = Muted, style = MaterialTheme.typography.bodyMedium)
@@ -121,7 +121,7 @@ internal fun ResultOptions(s: EffectSpec, extraTurn: Boolean, onChange: (EffectS
 }
 
 @Composable
-fun ComboEditor(start: ComboRule, fields: PassiveEffects, onClose: () -> Unit, onSave: (ComboRule) -> Unit, deck: DeckRules = DeckRules()) {
+fun ComboEditor(start: ComboRule, fields: FieldEffects, onClose: () -> Unit, onSave: (ComboRule) -> Unit, deck: DeckRules = DeckRules()) {
   BackHandler(onBack = onClose)
   var r by remember { mutableStateOf(start) }
   /** The card of an exact combo that is being changed. */
@@ -170,7 +170,7 @@ fun ComboEditor(start: ComboRule, fields: PassiveEffects, onClose: () -> Unit, o
           ResultOptions(s, true) { n -> r = r.copy(results = r.results.mapIndexed { k, old -> if (k == i) n else old }) }
         }
         if (r.results.size < 5) TextButton({ r = r.copy(results = r.results + EffectSpec()) }) { Text(if (r.results.isEmpty()) "Add a result" else "Add another result") }
-        if (fields.enabled) Options("Field effect it brings in", listOf<PassiveEffect?>(null) + fields.catalogue, r.startsEffect?.let(fields::find), { it?.name ?: "None" }, true) { r = r.copy(startsEffect = it?.id) }
+        if (fields.enabled) Options("Field effect it brings in", listOf<FieldEffect?>(null) + fields.catalogue, r.startsEffect?.let(fields::find), { it?.name ?: "None" }, true) { r = r.copy(startsEffect = it?.id) }
       }
       Section("If it's contested") {
         Stepper("Caught bluffer draws", r.bluffDraw, 0..30, true) { r = r.copy(bluffDraw = it) }

@@ -186,7 +186,7 @@ private fun TurningCard(card: Card, width: Dp, at: Float?, last: Boolean, time: 
 
 /** Covers the table once the winning card has landed. */
 @Composable
-internal fun GameOver(v: GameView, over: Phase.Over, stage: Stage, fx: Fx, isHost: Boolean, onShown: () -> Unit, onAgain: () -> Unit, onLobby: () -> Unit, onLeave: () -> Unit) {
+internal fun GameOver(v: GameView, over: Phase.Over, stage: Stage, fx: Fx, isHost: Boolean, onShown: () -> Unit, onAgain: () -> Unit, onLobby: () -> Unit, onLeave: () -> Unit, onReplay: (() -> Unit)? = null) {
   var shown by remember { mutableStateOf(!stage.busy) }
   LaunchedEffect(shown) { if (shown) onShown() }
   // No paper rains on the next game.
@@ -207,7 +207,7 @@ internal fun GameOver(v: GameView, over: Phase.Over, stage: Stage, fx: Fx, isHos
 
   val won = over.winner == v.you
   val title = if (won) "You win!" else "${v.player(over.winner).name} wins"
-  val ranking = v.players.sortedBy { it.handCount }
+  val ranking = if (over.ranking.size == v.players.size) over.ranking.map(v::player) else v.players.sortedBy { it.handCount }
   val done = LocalInspectionMode.current || !Stage.motionOn
   val end = 1_100f + 110 * ranking.size
   val time = remember { Animatable(if (done) end else 0f) }
@@ -257,7 +257,8 @@ internal fun GameOver(v: GameView, over: Phase.Over, stage: Stage, fx: Fx, isHos
       // Ready to be tapped from the start, whatever still moves.
       Column(Modifier.graphicsLayer { alpha = ramp(time.value, 0f, 200f) }, horizontalAlignment = Alignment.CenterHorizontally) {
         if (isHost) { BigButton("Play again", onAgain); TextButton(onLobby, Modifier.padding(top = 4.dp)) { Text("Back to table") } }
-        else FilledTonalButton(onLeave, Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(16.dp)) { Text("Leave", fontSize = 17.sp) }
+        if (onReplay != null) TextButton(onReplay) { Text("Watch the replay") }
+        if (!isHost) FilledTonalButton(onLeave, Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(16.dp)) { Text("Leave", fontSize = 17.sp) }
       }
     }
   }
@@ -269,6 +270,7 @@ private fun Standing(i: Int, p: PlayerView, you: Boolean, first: Boolean, x: () 
     Row(Modifier.semantics(mergeDescendants = true) {}.padding(horizontal = 16.dp, vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
       Text("${i + 1}", color = if (first) Vermilion else Muted, fontSize = 20.sp, fontWeight = FontWeight.Black)
       Text(if (you) "You" else p.name, Modifier.weight(1f), fontWeight = if (you) FontWeight.Black else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-      Text(if (p.handCount == 1) "1 card" else "${p.handCount} cards", color = Muted)
+      Crest(p.id, 22.dp, tint = banner(p.id).bright)
+      Text(if (p.out) "Out" else if (p.place != null) "Done" else if (p.handCount == 1) "1 card" else "${p.handCount} cards", color = Muted)
     }
   }

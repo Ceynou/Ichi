@@ -74,9 +74,9 @@ class AppFlowTest {
     ui.onNodeWithText("Blue").performClick()
     ui.onNodeWithText("Playing a blue card: the next player draws 1.").assertExists()
     tap("Save")
-    val made = model.config.value.modules.passiveEffects.customPassives.single()
+    val made = model.config.value.modules.fieldEffects.custom.single()
     assertEquals("Blue Tax", made.name)
-    assertTrue(made.id in model.config.value.modules.passiveEffects.terrainPool)
+    assertTrue(made.id in model.config.value.modules.fieldEffects.pool)
     tap("JSON")
     ui.onNode(hasSetTextAction()).performTextReplacement("{broken")
     tap("Apply")
@@ -117,14 +117,14 @@ class AppFlowTest {
     assertEquals(RuleSet.SIMPLE, RuleSet.of(model.config.value))
     tap("Base game")
     ui.onNodeWithContentDescription("More: Starting hand").performScrollTo().performClick()
-    val mine = PassiveEffect("mine", "Mine", overrides = Overrides(contestsDisabled = true))
-    model.setConfig(model.config.value.run { copy(modules = modules.copy(passiveEffects = modules.passiveEffects.copy(customPassives = listOf(mine)))) })
+    val mine = FieldEffect("mine", "Mine", overrides = Overrides(contestsDisabled = true))
+    model.setConfig(model.config.value.run { copy(modules = modules.copy(fieldEffects = modules.fieldEffects.copy(custom = listOf(mine)))) })
     ui.waitForIdle()
     tap("Standard")
     assertNull(RuleSet.of(model.config.value))
     tap("Switch")
     assertEquals(RuleSet.STANDARD, RuleSet.of(model.config.value))
-    assertEquals(listOf(mine), model.config.value.modules.passiveEffects.customPassives)
+    assertEquals(listOf(mine), model.config.value.modules.fieldEffects.custom)
   }
 
   @Test fun `a newcomer can finish the walkthrough by following it`() {
@@ -176,7 +176,7 @@ class AppFlowTest {
     try {
       ui.mainClock.autoAdvance = false
       fun press(text: String) { ui.onNodeWithText(text).performSemanticsAction(SemanticsActions.OnClick); repeat(3) { ui.mainClock.advanceTimeByFrame() } }
-      press("Join a table"); ui.onNodeWithText("Looking for tables on this Wi-Fi").assertIsDisplayed(); press("Back")
+      press("Join a table"); ui.onNodeWithText("Looking for tables nearby").assertIsDisplayed(); press("Back")
       press("Play with bots"); ui.onNodeWithText("You").assertIsDisplayed()
       press("Add a bot"); press("Start with 5 players"); ui.onNodeWithText("Menu").assertIsDisplayed()
     } finally { scale.invoke(null, 1f) }

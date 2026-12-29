@@ -40,6 +40,9 @@ data class Table(
   val contestsDisabled get() = overrides.any { it.contestsDisabled }
   val onlyNextContests get() = overrides.any { it.onlyNextPlayerContests }
   val skipGrantsBonusTurn get() = overrides.any { it.skipGrantsBonusTurn }
+  val bluffMultiplier get() = overrides.fold(1) { n, o -> n * o.bluffMultiplier }
+  val turnTimePercent get() = overrides.fold(100) { n, o -> n * o.turnTimePercent / 100 }
+  val maxStack get() = overrides.mapNotNull { it.maxStack }.minOrNull()
   val revealHighestDigit get() = overrides.any { it.revealHighestDigit }
   val ichiDisabled get() = overrides.any { it.ichiDisabled }
   /** What the next victim would draw. */
@@ -97,10 +100,13 @@ class Rules(val config: GameConfig) {
     val top = c.top
     if (c.type == PlayType.SINGLE) return when {
       c.count != 1 || c.usePile -> "A single is one card"
+      top.rank == Rank.TOTEM && t.pendingDraw == 0 -> null
       !connects(top, t) -> if (t.pendingDraw > 0) "Answer with a draw card${if (config.deck.shield > 0) ", a Shield," else ""} or take ${t.victimDraws}" else "$top doesn't match the pile"
       else -> null
     }
     if (c.count < 2) return "A stack needs 2 or more cards"
+    if (top.rank == Rank.TOTEM) return "Everyone would see the Totem"
+    t.maxStack?.let { if (c.count > it) return "Stacks can hold $it cards at most right now" }
     if (c.type != PlayType.CUSTOM && c.type != PlayType.SQUARE && c.count > m.stackBluffing.maxStackSize) return "Stacks can hold ${m.stackBluffing.maxStackSize} cards at most"
     if (t.pendingDraw > 0 && (c.type != PlayType.SAME_ACTION || !canChain(top.rank, t))) return "Only ${if (config.deck.shield > 0) "draw cards or a Shield" else "draw cards"} can answer a draw stack"
     if (c.usePile && !(c.type.isPoker && m.pokerHands.allowTopPileCard)) return "The pile card can't be used here"
@@ -242,7 +248,7 @@ class Rules(val config: GameConfig) {
 
   /**
    * Draws for a caught cheater. A module's own penalty replaces the core one and ignores the core draw cap, following the
-   * priority order: terrain, combo module, core contest rules.
+   * priority order: field effect, combo module, core contest rules.
    */
   fun cheaterPenalty(c: Claim, cards: List<Card>, pool: Int, t: Table): Int {
     val s = m.stackBluffing
@@ -265,8 +271,10 @@ class Rules(val config: GameConfig) {
     val base = if (s.returnMode == ReturnMode.ACTION_STAYS_BUT_DRAW) actionTax else c.count
     val core = maxOf(if (s.capMode == CapMode.CAPPED) minOf(base, s.drawCap) else base, s.minCheaterDraw)
     val combo = module?.let { maxOf(it, actionTax) }?.let { if (s.capComboPenalties && s.capMode == CapMode.CAPPED) minOf(it, s.drawCap) else it }
-    return underCap(combo ?: core, t)
+    return underCap(scaled(combo ?: core, t), t)
   }
+
+  private fun scaled(n: Int, t: Table) = (n * m.stackBluffing.bluffPenaltyPercent * t.bluffMultiplier + 50) / 100
 
   /** Draws for a contestor who was wrong. [pool] is above 0 when the stack was a genuine draw stack. */
   fun contestorPenalty(c: Claim, pool: Int, t: Table): Int {
@@ -318,8 +326,9 @@ class Rules(val config: GameConfig) {
     return options.sortedByDescending { if (!it.genuine) (if (it.holds) 1 else 0) else if (it.claim.type >= PlayType.JACKPOT) 3 else 2 }
   }
 
-  /** Genuine plays available from [hand]; not exhaustive for stacks, but never misses a legal single. */
-  fun genuinePlays(hand: List<Card>, t: Table): List<Action.Play> {
+  /** Genuine plays available from [held]; not exhaustive for stacks, but never misses a legal single. */
+  fun genuinePlays(held: List<Card>, t: Table): List<Action.Play> {
+    val hand = held.filter { it.rank != Rank.TOTEM }
     val max = m.stackBluffing.maxStackSize
     val favourite = hand.mapNotNull { it.color }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: t.activeColor
     val groups = buildList<List<Card>> {

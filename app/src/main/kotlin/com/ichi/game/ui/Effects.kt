@@ -1,5 +1,8 @@
 package com.ichi.game.ui
 
+import com.ichi.game.Sounds
+import com.ichi.game.Sounds.Sound
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -59,8 +62,50 @@ private class Answers(private val scope: CoroutineScope, private val stage: Stag
   private fun name(p: Int) = v.player(p).name
   private fun later(ms: Long, block: () -> Unit) { scope.launch { if (Stage.motionOn) delay(ms); block() } }
 
-  fun to(what: What) {
+  /** What each happening sounds like. The card itself is heard as it lands. */
+  private fun sound(what: What) {
+    val you = v.you
     when (what) {
+      is What.Played -> later(Stage.lead(what) - TOUCH) { Sounds.play(if (what.count > 1) Sound.STACK else Sound.CARD) }
+      is What.Discarded -> later(250) { Sounds.play(Sound.CARD) }
+      is What.Drew -> Sounds.play(if (what.penalty && what.player == you) Sound.PLUS else Sound.DRAW, if (what.player == you) 1f else .6f)
+      is What.Took, is What.Inherited, is What.TookBack -> Sounds.play(Sound.DRAW, .7f)
+      is What.PoolGrew -> Sounds.play(Sound.PLUS, 1f, (1.15f - what.total * .02f).coerceAtLeast(.7f))
+      is What.Skipped -> Sounds.play(Sound.SKIP, if (what.player == you) 1f else .6f)
+      is What.Reversed -> Sounds.play(Sound.REVERSE)
+      is What.GoesAgain, is What.TookTurn -> Sounds.play(Sound.AGAIN, .8f)
+      is What.Shielded -> Sounds.play(Sound.SHIELD)
+      is What.TimedOut -> if (what.player == you) Sounds.play(Sound.NO)
+      is What.IchiCalled -> Sounds.play(Sound.ICHI)
+      is What.Revealed -> later(verdictAt(what.cards.size)) { Sounds.play(if (v.reveal?.good == false) Sound.BLUFF else Sound.TRUTH) }
+      is What.Guessed -> later(if (what.card == null) 0 else verdictAt(1)) { Sounds.play(if (what.right > 0) Sound.BLUFF else Sound.TRUTH) }
+      is What.FieldStarted -> Sounds.play(Sound.FIELD)
+      is What.Swapped -> Sounds.play(Sound.SWAP)
+      What.Reshuffled -> Sounds.play(Sound.SHUFFLE)
+      is What.Out -> Sounds.play(Sound.OUT)
+      is What.Saved -> Sounds.play(Sound.SHIELD, 1f, .8f)
+      is What.Finished -> Sounds.play(if (what.player == you) Sound.WIN else Sound.TRUTH, if (what.player == you) 1f else .7f)
+      is What.Won -> later(350) { Sounds.play(if (what.player == you) Sound.WIN else Sound.LOSE) }
+      is What.Settled, is What.FieldTriggered, is What.FieldFaded -> {}
+    }
+  }
+
+  fun to(what: What) {
+    sound(what)
+    when (what) {
+      is What.Out -> {
+        if (what.player == v.you) { banner(if (what.totem) "The Totem takes you" else "Too many cards", Vermilion, 28f); fx.shake(8f); feel().hit(scope) } else tag(what.player, "Out!", Vermilion)
+        pulse(what.player, Vermilion)
+      }
+      is What.Saved -> {
+        if (what.player == v.you) { banner(if (what.totem) "Saved by the Totem" else "Lost a turn", Gold, 26f); feel().hit(scope) } else tag(what.player, if (what.totem) "Totem!" else "Too many", Gold)
+        pulse(what.player, Gold)
+      }
+      is What.Finished -> {
+        if (what.player == v.you) { banner("You're ${ordinal(what.place)}!", Good, 34f); feel().done(); stage.bounds(Spot.Pile)?.let { fx.splash(it, Good, 24, 380f, 6f) } } else tag(what.player, ordinal(what.place), Good)
+        pulse(what.player, Good)
+      }
+      is What.Inherited -> { if (what.player != v.you) tag(what.player, "+${what.count}", Gold); pulse(what.player, Gold) }
       is What.Played -> later(Stage.lead(what) - TOUCH) {
         if (fx.covered) return@later
         val at = stage.bounds(if (what.waits) Spot.Waiting else Spot.Pile) ?: return@later

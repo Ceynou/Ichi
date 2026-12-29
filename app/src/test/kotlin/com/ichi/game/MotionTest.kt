@@ -88,8 +88,8 @@ class MotionTest {
     if (!::stage.isInitialized) stage = Stage()
     ui.mainClock.autoAdvance = false
     val r = Random(6)
-    // Jackpots, rewards and terrains bring out the rarer moves.
-    fun config(jackpot: JackpotReward) = GameConfig(BaseRules(startingHand = 10), DeckRules(), Timers(enabled = false), Modules(stackBluffing = StackBluffing(validStackReward = ValidStackReward.CARD_OF_CHOICE), jackpot = Jackpot(reward = jackpot),
+    // Jackpots, rewards and limits bring out the rarer moves.
+    fun config(jackpot: JackpotReward) = GameConfig(BaseRules(startingHand = 10), DeckRules(totem = jackpot == JackpotReward.DISCARD_EXTRA), Timers(enabled = false), Elimination(jackpot == JackpotReward.DISCARD_EXTRA, 16, TooMany.GIVE_ACTIONS), Modules(stackBluffing = StackBluffing(validStackReward = ValidStackReward.CARD_OF_CHOICE), jackpot = Jackpot(reward = jackpot),
       customCombos = listOf(ComboRule("swap", "Swap", minCards = 2, maxCards = 2, colors = ColorPattern.DIFFERENT, onAnything = true, results = listOf(EffectSpec(action = EffectAction.SWAP_HANDS)))).filter { jackpot == JackpotReward.SWAP_HANDS }))
     val told = mutableSetOf<String>()
     repeat(games) { game ->
@@ -103,9 +103,9 @@ class MotionTest {
           remember(v) { v.also(stage::update) }
           LaunchedEffect(Unit) { stage.run() }
           Column {
-            Opponents(v, stage)
+            Opponents(v, stage, false, null, null)
             Box(Modifier.weight(1f)) { TableCenter(v, stage, null); FlightLayer(stage) }
-            HandArea(v, stage, emptyList(), emptySet(), emptySet(), null) {}
+            HandArea(v, stage, v.hand, emptyList(), emptySet(), emptySet(), null, remember { HandZoom() }) {}
           }
           Box(Modifier.fillMaxSize().stageRoot(stage))
         }
